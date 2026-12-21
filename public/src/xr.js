@@ -1,34 +1,16 @@
-import {DEG, clamp, heightForPosture, multiply, rotate, viewRotation} from './sky.js';
+import {DEG, heightForPosture, multiply, rotate, viewRotation} from './sky.js';
 import {createXRPanel} from './xr-panel.js';
+import {layerRequests} from './resolution.js';
 
-export function scales(quality, native) {
-  if (quality === 'smooth') return [1, .86];
-  const reference = Number.isFinite(native) && native > 0 ? native : 1.35;
-  const high = clamp(reference * 1.1, 1.5, 1.8);
-  const smaller = clamp(reference, 1, 1.4);
-  // Requests are upper bounds: some browsers cap both tiers at the same
-  // native size. Only layer.getViewport(view) describes the actual eye.
-  const factors = quality === 'max' ? [2, high, smaller, 1] : [high, smaller, 1];
-  return [...new Set(factors)];
-}
-
-function allocate(session, gl, quality) {
-  let native;
-  try { native = XRWebGLLayer.getNativeFramebufferScaleFactor?.(session); } catch { /* optional */ }
-  let failure;
-  for (const factor of scales(quality, native)) {
-    try {
-      const layer = new XRWebGLLayer(session, gl, {
-        alpha: false, stencil: false, depth: true, ignoreDepthValues: true,
-        antialias: quality !== 'smooth', framebufferScaleFactor: factor,
-      });
-      if ('fixedFoveation' in layer) {
-        try { layer.fixedFoveation = quality === 'smooth' ? .45 : 0; } catch { /* read-only */ }
-      }
-      return {layer, factor};
-    } catch (error) { failure = error; }
+function allocate(session, gl, low, factor) {
+  const layer = new XRWebGLLayer(session, gl, {
+    alpha: false, stencil: false, depth: true, ignoreDepthValues: true,
+    antialias: !low, framebufferScaleFactor: factor,
+  });
+  if ('fixedFoveation' in layer) {
+    try { layer.fixedFoveation = low ? .45 : 0; } catch { /* read-only */ }
   }
-  throw failure;
+  return layer;
 }
 
 // Turn about the current head centre, even after the viewer has leaned
@@ -81,7 +63,8 @@ export async function enterVR(renderer, settings, onState, onReport, controls) {
   const session = await navigator.xr.requestSession('immersive-vr');
   let active = true, anchor = null;
   let yaw = 0, turn;
-  let frames = 0, elapsed = 0, last, resolution = '', scale;
+  let frames = 0, elapsed = 0, last, resolution = '';
+  let baseEyeWidth, current, pending;
   let panel;
   onState(true);
   session.addEventListener('end', () => {
@@ -89,7 +72,8 @@ export async function enterVR(renderer, settings, onState, onReport, controls) {
     panel?.dispose();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     onState(false);
-    if (resolution) onReport({resolution, fps:elapsed > 0 ? frames*1000/elapsed : null, scale});
+    if (resolution) onReport({resolution, fps:elapsed > 0 ? frames*1000/elapsed : null,
+      scale:current.factor, quality:current.tier});
   }, {once:true});
 
   try {
@@ -99,12 +83,27 @@ export async function enterVR(renderer, settings, onState, onReport, controls) {
     space.addEventListener('reset', reset);
     session.addEventListener('visibilitychange', () => { last = undefined; });
     panel = createXRPanel(gl,session,space,settings,controls,reset);
-    let quality, layer, requestedScale;
     function changeLayer() {
-      const next = allocate(session, gl, settings.quality);
-      session.updateRenderState({baseLayer:next.layer, depthNear:.035, depthFar:150});
-      quality = settings.quality;
-      requestedScale = next.factor;
+      let failure;
+      for (const {tier,factor} of layerRequests(settings.quality,baseEyeWidth)) {
+        const low = tier === '2k';
+        // The initial 1x layer can already have the full 8K width.
+        if (current?.factor === factor && current.low === low) {
+          current.tier = tier;
+        } else {
+          try {
+            const layer = allocate(session,gl,low,factor);
+            session.updateRenderState({baseLayer:layer, depthNear:.035, depthFar:150});
+            pending = {layer,tier,low,factor};
+          } catch (error) { failure = error; continue; }
+        }
+        if (baseEyeWidth && tier !== settings.quality) {
+          settings.quality = tier;
+          panel.qualityFailed();
+        }
+        return;
+      }
+      throw failure;
     }
     changeLayer();
     if (session.supportedFrameRates?.includes(72) && session.updateTargetFrameRate) {
@@ -118,14 +117,15 @@ export async function enterVR(renderer, settings, onState, onReport, controls) {
       if (!anchor) anchor = pose.transform.position;
       // updateRenderState takes effect on a subsequent XR frame. Never bind a
       // pending framebuffer, and report only frames at the current resolution.
-      if (layer !== session.renderState.baseLayer) {
-        layer = session.renderState.baseLayer;
-        scale = requestedScale;
+      if (pending && pending.layer === session.renderState.baseLayer) {
+        current = pending;
+        pending = null;
         resolution = '';
         frames = elapsed = 0;
         last = undefined;
       }
-      if (!layer) return;
+      if (!current) return;
+      const {layer,tier,factor} = current;
       observation.tick();
       const showPanel = panel.update(now,xrFrame,pose,resolution);
       if (session.visibilityState === 'visible') {
@@ -140,17 +140,24 @@ export async function enterVR(renderer, settings, onState, onReport, controls) {
       }
       last = now;
       gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+      let measured = false;
       for (const xrView of pose.views) {
         const viewport = layer.getViewport(xrView);
         if (!viewport) continue;
+        // Calibrate once per session. A browser may cap a larger request, so
+        // never use the resulting viewport to repeatedly increase the scale.
+        if (!baseEyeWidth && viewport.width > 0) {
+          baseEyeWidth = viewport.width / factor;
+          measured = true;
+        }
         if (!resolution) resolution = viewport.width + ' × ' + viewport.height;
         draw(cameraForEye(xrView, viewport, anchor, settings.posture, turn), now/1000, settings, observation.sky);
         if (showPanel) panel.draw(xrView);
       }
-      if (settings.quality !== quality) {
+      if (!pending && baseEyeWidth && (measured || settings.quality !== tier)) {
         try { changeLayer(); }
         catch {
-          settings.quality = quality;
+          settings.quality = tier;
           panel.qualityFailed();
         }
       }

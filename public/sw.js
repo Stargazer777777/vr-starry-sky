@@ -1,10 +1,10 @@
 // Versioned, scope-specific caches also work from a static server subdirectory.
 const prefix = 'starry-sky:' + self.registration.scope + ':';
-const cacheName = prefix + 'sky-2.0.0';
+const cacheName = prefix + 'sky-2.1.0';
 const files = [
   './index.html','./mark.svg','./style.css','./CREDITS.txt',
   './src/app.js','./src/meadow.js','./src/meteors.js','./src/renderer.js','./src/shaders.js',
-  './src/sky.js','./src/sound.js','./src/xr.js','./src/xr-panel.js',
+  './src/sky.js','./src/sound.js','./src/xr.js','./src/xr-panel.js','./src/resolution.js',
   './src/observation.js','./vendor/astronomy.js','./vendor/tz.js','./data/lroc_color_2k.jpg',
   './data/hyg.bin','./data/constellations.js','./data/galaxy-8k.webp','./data/galaxy-4k.webp','./data/milkyway-16k.png',
   './data/horizon.webp','./data/text.woff','./data/title.woff','./data/OFL.txt',

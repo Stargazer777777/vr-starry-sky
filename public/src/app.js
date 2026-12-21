@@ -2,13 +2,14 @@ import {createRenderer, defaultSharpness} from './renderer.js';
 import {DEG, clamp, heightForPosture, perspective, viewRotation} from './sky.js';
 import {Observation, bearing, coordinates, createLocator, readSite} from './observation.js';
 import {enterVR} from './xr.js';
+import {defaultQuality, previewRatio} from './resolution.js';
 import {startSound} from './sound.js';
 
 const id = name => document.getElementById(name);
 const canvas = id('world');
 const defaults = {
   exposure: 1, galaxy: 1, stars: 1, sharpness: defaultSharpness, chroma: 1, twinkle: 1,
-  posture: 'seated', quality: 'max', naked: false, constellations: false, meteors: false,
+  posture: 'seated', quality: defaultQuality, naked: false, constellations: false, meteors: false,
   fireflies: true, flatHorizon: false, denoise: 1, sound: true,
 };
 const settings = {...defaults};
@@ -139,7 +140,10 @@ function readControls() {
   }
   for (const input of checkboxes) settings[input.id] = input.checked;
   settings.posture = id('posture').value;
-  settings.quality = id('quality').value;
+  if (settings.quality !== id('quality').value) {
+    settings.quality = id('quality').value;
+    if (renderer && !immersive) resize();
+  }
   if (settings.denoise > 0) settings.lastDenoise = settings.denoise;
   id('denoiseSwitch').setAttribute('aria-checked', String(settings.denoise > 0));
   saveSettings();
@@ -176,8 +180,9 @@ function toggleDenoise() {
 }
 try {
   const saved = JSON.parse(localStorage.getItem(storageKey));
-  // Upgrade the former quality default once.
-  if (saved && saved.denoise == null && saved.quality === 'high') saved.quality = 'max';
+  // Old versions automatically saved 'max' or 'high' even on a first visit.
+  // Both now use the default. Preserve an explicit preference for performance.
+  if (saved?.quality === 'smooth') saved.quality = '2k';
   // v1.4.0 saved 80% automatically and had no sound preference. Once sound
   // is saved, an explicit choice of 80% must survive all future reloads.
   if (saved?.sharpness === .8 && saved.sound == null) saved.sharpness = defaultSharpness;
@@ -225,7 +230,7 @@ function home() {
 home();
 
 function resize() {
-  const dpr = Math.min(devicePixelRatio || 1, 2.5, Math.sqrt(9800000/(innerWidth*innerHeight)));
+  const dpr = previewRatio(settings.quality,innerWidth,innerHeight,devicePixelRatio);
   const width = Math.round(innerWidth*dpr), height = Math.round(innerHeight*dpr);
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
@@ -356,6 +361,7 @@ id('sound').onclick = toggleSound;
 
 const xrControls = {
   observation, locator, ranges:[timeRange,...ranges], toggleDenoise, toggleSound, toggleCheckbox,
+  qualityOptions:Array.from(id('quality').options, option => [option.value,option.text]),
   commit: () => applyControls(settings),
   restore: restoreDefaults,
 };
@@ -406,9 +412,9 @@ id('enter').onclick = async () => {
         startPreview();
         id('enter').disabled = false;
       }
-    }, ({resolution,fps,scale}) => {
+    }, ({resolution,fps,scale,quality}) => {
       const rate = fps ? ' · ' + fps.toFixed(1) + ' 帧/秒' : '';
-      const report = '上次 VR 申请 ' + Number(scale.toFixed(2)) + '× · 实际单眼 ' + resolution + rate;
+      const report = '上次 VR 目标 ' + quality.toUpperCase() + ' · ' + Number(scale.toFixed(2)) + '× · 实际单眼 ' + resolution + rate;
       id('xr-details').textContent = report;
       try { localStorage.setItem('starry-sky.xr-report', report); } catch { /* session only */ }
     }, xrControls);
@@ -416,7 +422,7 @@ id('enter').onclick = async () => {
     id('enter').disabled = false;
     if (error.name === 'NotSupportedError') help('当前浏览器没有可用的 VR 头显。');
     else if (error.name === 'SecurityError' || error.name === 'NotAllowedError') help('需要允许浏览器访问虚拟现实设备。');
-    else { console.warn(error); help('无法启动 VR，请检查设备或尝试「流畅优先」画质。'); }
+    else { console.warn(error); help('无法启动 VR，请检查设备或尝试 2K 分辨率。'); }
   }
 };
 
@@ -430,7 +436,7 @@ canvas.addEventListener('webglcontextrestored', () => location.reload());
 
 async function cacheForOffline() {
   // A previous worker can satisfy serviceWorker.ready during an upgrade.
-  const script = new URL('../sw.js?v=2.0.0',import.meta.url);
+  const script = new URL('../sw.js?v=2.1.0',import.meta.url);
   const registration = await navigator.serviceWorker.register(script, {updateViaCache:'none'});
   const worker = registration.installing || registration.waiting || registration.active;
   if (!worker || worker.scriptURL !== script.href) throw Error('离线版本尚未更新');
@@ -444,7 +450,7 @@ async function cacheForOffline() {
     worker.addEventListener('statechange',changed);
     changed();
   });
-  for (const file of ['../data/milkyway-16k.png','../data/constellations.js','./xr-panel.js','./meteors.js',
+  for (const file of ['../data/milkyway-16k.png','../data/constellations.js','./xr-panel.js','./resolution.js','./meteors.js',
     './observation.js','../vendor/astronomy.js','../vendor/tz.js','../data/lroc_color_2k.jpg']) {
     if (!await caches.match(new URL(file,import.meta.url))) throw Error('离线资源尚未载入');
   }

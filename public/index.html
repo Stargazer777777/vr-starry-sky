@@ -100,17 +100,18 @@
       <label class="switch">萤火虫<input id="fireflies" type="checkbox" checked></label>
       <div class="subhead">视角与画质 <span id="map-detail"></span></div>
       <label class="select">观看姿势<select id="posture"><option value="lying">平躺 · 离地 23.5 cm</option><option value="seated" selected>坐姿 · 离地 85 cm</option></select></label>
-      <label class="select">渲染画质<select id="quality"><option value="max">极清 · 请求 2×</option><option value="high">高清优先</option><option value="smooth">流畅优先</option></select></label>
+      <label class="select">渲染分辨率<select id="quality" aria-describedby="qualityHint"><option value="8k">8K</option><option value="4k" selected>4K</option><option value="2k">2K</option></select></label>
+      <p id="qualityHint">默认 4K。VR 按双眼合计宽度计算，实际单眼尺寸见头显面板。网页预览最高按屏幕分辨率绘制。</p>
+      <p id="xr-details"></p>
       <p>按右手柄 A 键切换星座，B 键开关设置。用扳机点选或拖动，也可捏合打开和操作面板。</p>
       <p>关闭面板后，左右拨动左摇杆预览时间，按下左摇杆回到现在。右摇杆左右转动视角。若检测不到 B 键，可用扳机打开设置。</p>
-      <p id="xr-details"></p>
     </div>
     <div class="panel-bottom"><button id="resetAll"><svg><use href="#reset"/></svg>恢复默认</button><button id="about">关于星空</button></div>
   </dialog>
   <dialog id="help" aria-labelledby="help-title">
-    <div class="heading"><h2 id="help-title">在 Quest 3 上观星</h2><button class="close" aria-label="关闭"><svg><use href="#close"/></svg></button></div>
+    <div class="heading"><h2 id="help-title">在头显上观星</h2><button class="close" aria-label="关闭"><svg><use href="#close"/></svg></button></div>
     <p id="reason"></p>
-    <p>电脑和 Quest 3 连接同一 Wi-Fi，运行项目里的 Start-Quest.cmd，在头显浏览器打开它显示的 HTTPS 地址。也可以通过 USB 端口转发访问本机。</p>
+    <p>电脑和头显连接同一 Wi-Fi，运行项目里的 Start-Quest.cmd，在支持 WebXR 的头显浏览器打开它显示的 HTTPS 地址。也可以通过 USB 端口转发访问本机。</p>
     <p>默认坐姿。切换坐姿和平躺只改变视线离地的高度。进入 VR 后，可以转头环视，也可以用右摇杆左右转向。按右手柄 A 键切换星座，B 键打开设置，用扳机点选或拖动。</p>
     <button id="preview" class="pill primary">先体验纯净模式</button>
   </dialog>

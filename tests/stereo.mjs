@@ -19,7 +19,7 @@ try {
   page.on('console',m=>{ if(m.type()==='error') failures.push(m.text()); });
   // Exercise real WebGL draw calls and the XR lifecycle against a deterministic
   // stereo test double. No XR runtime or physical-headset timing is emulated.
-  const eyeWidth = 2064, eyeHeight = 2208;
+  const eyeWidth = 2048, eyeHeight = 2192;
   await page.addInitScript(({width,height}) => {
     const touch = (handedness,length) => ({
       handedness,targetRaySpace:{},profiles:['meta-quest-touch-plus'],
@@ -46,16 +46,22 @@ try {
     class Layer {
       framebuffer = null;
       fixedFoveation = .66;
-      static getNativeFramebufferScaleFactor() { return 1.39; }
       constructor(session,gl,init) {
         window.attempts.push(init.framebufferScaleFactor);
         if (window.failAll || (window.failLarge && init.framebufferScaleFactor > 1.4))
           throw new DOMException('Simulated allocation failure','OperationError');
         this.init = init;
-        if (gl.canvas.width !== 2*width) gl.canvas.width = 2*width;
-        if (gl.canvas.height !== height) gl.canvas.height = height;
+        // A short test surface exercises an 8192px framebuffer without a
+        // full-height 8K multisample allocation in the software renderer.
+        const [base,cap,fullHeight] = window.native8K ? [4096,4096,512] : [1536,width,height];
+        this.width = Math.min(cap,Math.round(base*init.framebufferScaleFactor));
+        this.height = Math.round(fullHeight*this.width/cap);
+        if (gl.canvas.width !== 2*cap) gl.canvas.width = 2*cap;
+        if (gl.canvas.height !== fullHeight) gl.canvas.height = fullHeight;
       }
-      getViewport(view) { return {x:view.eye==='left'?0:width,y:0,width,height}; }
+      getViewport(view) {
+        return {x:view.eye==='left'?0:this.width,y:0,width:this.width,height:this.height};
+      }
     }
     window.attempts = [];
     const xr = new EventTarget();
@@ -147,12 +153,13 @@ try {
   await page.keyboard.press('Escape');
   await page.click('#enter');
   await page.waitForFunction(()=>!!window.session?.callback);
-  const hint = await page.evaluate(()=>{render();advance(5000);return captureEye();});
+  const hint = await page.evaluate(()=>{render();render();advance(5000);return captureEye();});
   await writeFile('artifacts/vr-menu-hint.png',Buffer.from(hint,'base64'));
   const init = await page.evaluate(()=>({
-    rate:session.target, scale:attempts[0],foveation:session.renderState.baseLayer.fixedFoveation,
+    rate:session.target, attempts, quality:saved().quality, width:session.renderState.baseLayer.width,
+    foveation:session.renderState.baseLayer.fixedFoveation,
   }));
-  assert.deepEqual(init,{rate:72,scale:2,foveation:0});
+  assert.deepEqual(init,{rate:72,attempts:[1,4/3],quality:'4k',width:2048,foveation:0});
   const level = await page.evaluate(()=>frame(.28));
   console.log('Parallel views',level);
   assert.equal(level.error,0);
@@ -410,7 +417,7 @@ try {
   await page.waitForFunction(()=>!document.querySelector('#enter').disabled);
   assert.equal(await page.locator('#mode').textContent(),'实时');
   assert.equal(await page.locator('#hour').textContent(),'22:00');
-  assert.match(await page.locator('#xr-details').textContent(),/2×.*2064 × 2208.*72\.0/);
+  assert.match(await page.locator('#xr-details').textContent(),/4K.*1\.33×.*2048 × 2192.*72\.0/);
   assert.equal(await page.locator('#denoiseSwitch').getAttribute('aria-checked'),'false');
   assert.equal(await page.locator('#sharpness').inputValue(),'80');
   assert.ok(await page.locator('#meteors').isChecked());
@@ -420,12 +427,14 @@ try {
   assert.equal(await page.locator('#sharpness').inputValue(),'80');
   await page.click('#settings');
   await page.selectOption('#posture','seated');
-  await page.selectOption('#quality','max');
+  await page.selectOption('#quality','8k');
   await page.keyboard.press('Escape');
   await page.evaluate(()=>{window.failLarge=true;});
   await page.click('#enter');
   await page.waitForFunction(()=>!!window.session?.callback);
-  assert.deepEqual(await page.evaluate(()=>attempts),[2,1.39*1.1,1.39]);
+  await page.evaluate(()=>render(0));
+  assert.deepEqual(await page.evaluate(()=>attempts),[1,8/3,4/3]);
+  assert.equal(await page.locator('#quality').inputValue(),'4k');
   const seated = await page.evaluate(()=>frame(0));
   assert.ok(seated.highlights>10);
   assert.equal(seated.error,0);
@@ -449,7 +458,9 @@ try {
     pick(1060,656);
     render();
     render();
-    return {enabled,state:saved(),scale:session.renderState.baseLayer.init.framebufferScaleFactor};
+    const layer = session.renderState.baseLayer;
+    return {enabled,state:saved(),scale:layer.init.framebufferScaleFactor,width:layer.width,
+      antialias:layer.init.antialias,foveation:layer.fixedFoveation};
   });
   assert.equal(changes.enabled,.5);
   assert.equal(changes.state.hour,undefined);
@@ -459,8 +470,11 @@ try {
   assert.equal(await page.locator('#fireflies').isChecked(),false);
   assert.equal(changes.state.constellations,true);
   assert.equal(changes.state.posture,'lying');
-  assert.equal(changes.state.quality,'smooth');
-  assert.equal(changes.scale,1);
+  assert.equal(changes.state.quality,'2k');
+  assert.equal(changes.scale,2/3);
+  assert.equal(changes.width,1024);
+  assert.equal(changes.antialias,false);
+  assert.equal(changes.foveation,.45);
   assert.equal(changes.state.sound,true);
   await page.evaluate(()=>pick(1080,356));
   assert.equal(await page.locator('#sound').getAttribute('aria-pressed'),'false');
@@ -474,6 +488,13 @@ try {
     render();
     const kept = saved().quality;
     window.failAll = false;
+    window.failLarge = false;
+    const before = attempts.length;
+    pick(730,656);
+    render();
+    render();
+    render();
+    const capped = {quality:saved().quality, attempts:attempts.slice(before), width:session.renderState.baseLayer.width};
     pick(143,780);
     render();
     render();
@@ -497,10 +518,11 @@ try {
     const handNoise = saved().denoise;
     pick(143,780);
     pick(1050,780);
-    return {kept,fallbackNoise,handNoise,closed,state:saved()};
+    return {kept,capped,fallbackNoise,handNoise,closed,state:saved()};
   });
-  assert.equal(restore.kept,'smooth');
-  assert.equal(restore.state.quality,'max');
+  assert.equal(restore.kept,'2k');
+  assert.deepEqual(restore.capped,{quality:'8k',attempts:[8/3],width:2048});
+  assert.equal(restore.state.quality,'4k');
   assert.equal(restore.state.posture,'seated');
   assert.equal(restore.state.fireflies,true);
   assert.equal(restore.state.naked,false);
@@ -516,13 +538,29 @@ try {
   assert.ok(restore.closed.highlights<menu.stats.highlights/2);
   assert.equal(restore.closed.error,0);
   await page.evaluate(()=>session.end());
-  assert.match(await page.locator('#xr-details').textContent(),/1\.39×.*2064 × 2208/);
+  assert.match(await page.locator('#xr-details').textContent(),/4K.*1\.33×.*2048 × 2192/);
   await page.waitForFunction(()=>document.querySelector('#world').width===innerWidth);
   assert.deepEqual(failures,[]);
   await page.reload();
   await page.waitForSelector('.ready');
   assert.equal(await page.locator('#denoise').inputValue(),'100');
-  assert.match(await page.locator('#xr-details').textContent(),/1\.39×.*2064 × 2208/);
+  assert.match(await page.locator('#xr-details').textContent(),/4K.*1\.33×.*2048 × 2192/);
+  await page.click('#settings');
+  await page.selectOption('#quality','8k');
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>{window.native8K = true;});
+  await page.click('#enter');
+  await page.waitForFunction(()=>!!window.session?.callback);
+  const native = await page.evaluate(()=>{
+    render();
+    render();
+    const gl = document.querySelector('#world').getContext('webgl2');
+    return {attempts, width:gl.drawingBufferWidth, error:gl.getError()};
+  });
+  assert.deepEqual(native,{attempts:[1],width:8192,error:0});
+  await page.evaluate(()=>session.end());
+  assert.match(await page.locator('#xr-details').textContent(),/8K.*1×.*4096 × 512/);
+  assert.deepEqual(failures,[]);
   console.log('Stereo, A overlay, B menu, X/Y/Menu and grip isolation, trigger fallback, hand input, re-entry, quality switch and memory fallback passed.');
 } finally {
   await browser.close();

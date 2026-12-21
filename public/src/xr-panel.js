@@ -161,7 +161,7 @@ function paint(ctx, settings, controls, actions, hover, status, editor) {
     });
   }
   choices('posture','观看姿势',468,[['lying','平躺 · 23.5 cm'],['seated','坐姿 · 85 cm']]);
-  choices('quality','渲染画质',600,[['max','极清 2×'],['high','高清'],['smooth','流畅']]);
+  choices('quality','双眼分辨率',600,controls.qualityOptions);
   text(ctx,status,1140,600,23,muted,'right');
   button('defaults','恢复默认',48,198,controls.restore);
   button('reset','重置高度',264,198,actions.reset);
@@ -391,7 +391,7 @@ export function createXRPanel(gl,session,space,settings,controls,reset) {
   return {
     get open() { return open; },
     update,
-    qualityFailed() { warning = '已保留原画质'; controls.commit(); dirty = true; },
+    qualityFailed() { warning = '已使用 ' + settings.quality.toUpperCase(); controls.commit(); dirty = true; },
     draw(view) { surface.draw(view,placement,pixelsPerMeter,pointers); },
     dispose() { surface.dispose(); },
   };

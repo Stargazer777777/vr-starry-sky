@@ -45,9 +45,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const addresses = selected ? [selected] : ips;
     if (!addresses.length) throw Error('未找到局域网地址，请确认电脑和头显已连接同一 Wi-Fi。');
     const tls = temporaryCertificate(addresses);
-    console.log('星野 · Quest 局域网预览\n仅在可信局域网使用。按 Ctrl+C 停止。');
+    console.log('星野 · 头显局域网预览\n仅在可信局域网使用。按 Ctrl+C 停止。');
     console.log('本次临时自签名证书 SHA-256 指纹\n' + new X509Certificate(tls.cert).fingerprint256);
-    console.log('在 Quest 浏览器打开与头显同网段的地址');
+    console.log('在支持 WebXR 的头显浏览器打开与头显同网段的地址');
     for (const ip of addresses) {
       serve(port,ip,tls)
         .on('listening', () => console.log('https://' + ip + ':' + port + '/'))

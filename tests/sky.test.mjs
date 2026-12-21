@@ -6,7 +6,8 @@ import {DEG, equatorialToWorld, galacticToEquatorial, makeDome, multiply, skyAt,
 import {Observation, validSite} from '../public/src/observation.js';
 import {makeMeadow, visibleRanges} from '../public/src/meadow.js';
 import {createMeteorShower} from '../public/src/meteors.js';
-import {adjustFromSticks, cameraForEye, scales, turnAnchor} from '../public/src/xr.js';
+import {adjustFromSticks, cameraForEye, turnAnchor} from '../public/src/xr.js';
+import {defaultQuality, layerRequests, previewRatio} from '../public/src/resolution.js';
 import {panelPoint, placePanel} from '../public/src/xr-panel.js';
 import {constellations} from '../public/data/constellations.js';
 
@@ -208,15 +209,25 @@ test('VR panel rays follow the opening pose even when lying down or rolling the 
   }
 });
 
-test('XR allocation has bounded fallback and a distinct performance mode', () => {
-  assert.deepEqual(scales('smooth',1.5),[1,.86]);
-  for(const native of [0, undefined, 1, 1.43, 2, NaN]) {
-    const high = scales('high',native);
-    const max = scales('max',native);
-    assert.equal(max[0],2);
-    assert.ok(max[0] > high[0] && high[0] >= 1.5);
-    assert.deepEqual(max.slice(1),high);
-    assert.ok(high.at(-1) === 1 && high.slice(1).every((value,i)=>value<high[i]));
+test('XR targets 8K, 4K or 2K across both eyes and only falls back to lower tiers', () => {
+  assert.equal(defaultQuality,'4k');
+  assert.equal(layerRequests('8k')[0].factor,1);
+  assert.equal(layerRequests('4k')[0].factor,1);
+  assert.equal(layerRequests('2k')[0].factor,.5);
+  for (const eyeWidth of [1440, 1920, 2048, 2064, 3840]) {
+    const requests = layerRequests('8k',eyeWidth);
+    assert.deepEqual(requests.map(r=>r.tier),['8k','4k','2k']);
+    assert.deepEqual(requests.map(r=>Math.round(r.factor*eyeWidth)),[4096,2048,1024]);
+    assert.deepEqual(layerRequests('4k',eyeWidth),requests.slice(1));
+    assert.deepEqual(layerRequests('2k',eyeWidth),requests.slice(2));
+  }
+});
+
+test('preview respects each resolution, aspect ratio and physical pixel density', () => {
+  for (const [quality,limit] of [['8k',8192],['4k',4096],['2k',2048]]) {
+    close(previewRatio(quality,4096,2304,2)*4096,limit,.01);
+    close(previewRatio(quality,2304,4096,2)*4096,limit,.01);
+    assert.equal(previewRatio(quality,1280,720,1),1);
   }
 });
 

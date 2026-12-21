@@ -47,7 +47,9 @@ try {
     assert.equal(await page.evaluate(()=>audioContexts.length),1);
     await page.click('#settings');
     await page.waitForFunction(()=>audioContexts[0].state==='running' && audioContexts[0].currentTime>0);
-    assert.equal(await page.locator('#quality').inputValue(),'max');
+    const quality = page.locator('#quality');
+    assert.deepEqual(await quality.locator('option').allTextContents(),['8K','4K','2K']);
+    assert.equal(await quality.inputValue(),'4k');
     const posture = page.locator('#posture');
     const fireflies = page.getByRole('checkbox',{name:'萤火虫'});
     assert.equal(await posture.inputValue(),'seated');
@@ -73,7 +75,17 @@ try {
     await meteors.check();
     await fireflies.uncheck();
     await posture.selectOption('lying');
-    await page.selectOption('#quality','smooth');
+    await quality.scrollIntoViewIfNeeded();
+    await shot('resolution');
+    await page.setViewportSize({width:2560,height:1440});
+    const previewSize = () => page.locator('#world').evaluate(c=>[c.width,c.height]);
+    await page.waitForFunction(()=>document.querySelector('#world').width===2560);
+    await quality.selectOption('2k');
+    assert.deepEqual(await previewSize(),[2048,1152]);
+    await quality.selectOption('8k');
+    assert.deepEqual(await previewSize(),[2560,1440]);
+    await quality.selectOption('2k');
+    await page.setViewportSize({width:1536,height:864});
     await page.locator('#time').fill('60');
     assert.equal(await page.locator('#hour').textContent(),'01:00');
     assert.equal(await page.locator('#mode').textContent(),'预览');
@@ -99,10 +111,11 @@ try {
     assert.ok(await meteors.isChecked());
     assert.equal(await fireflies.isChecked(),false);
     assert.equal(await posture.inputValue(),'lying');
-    assert.equal(await page.locator('#quality').inputValue(),'smooth');
+    assert.equal(await quality.inputValue(),'2k');
     await page.locator('#denoise').fill('0');
     assert.equal(await page.locator('#denoiseSwitch').getAttribute('aria-checked'),'false');
     await page.click('#resetAll');
+    assert.equal(await quality.inputValue(),'4k');
     assert.equal(await posture.inputValue(),'seated');
     assert.ok(await fireflies.isChecked());
     assert.equal(await overlay.isChecked(),false);
@@ -187,6 +200,7 @@ try {
     await page.waitForSelector('.ready',{timeout:15000});
     assert.equal(await page.locator('#enter').isEnabled(),true);
     assert.match(await page.locator('#map-detail').textContent(),/16K/);
+    assert.equal(await quality.inputValue(),'4k');
     assert.equal(await page.locator('#denoise').inputValue(),'100');
     await page.click('#settings');
     assert.ok(await meteors.isChecked());
@@ -215,11 +229,12 @@ try {
     await page.waitForFunction(()=>!document.fullscreenElement);
     console.log('Responsive layout and fullscreen passed');
     await page.close();
-    for (const [limit,failAt,expected] of [[8192,0,'8K'],[4096,0,'4K'],[16384,16384,'8K'],[16384,4096,'兼容模式']]) {
+    for (const [limit,failAt,expected,legacy] of [[8192,0,'8K','high'],[4096,0,'4K','max'],
+      [16384,16384,'8K','smooth'],[16384,4096,'兼容模式','invalid']]) {
       const mobile = await browser.newPage({...site,viewport:{width:560,height:720}, serviceWorkers:'block'});
       await mobile.clock.setFixedTime(new Date('2026-07-14T14:00:00Z'));
       mobile.on('pageerror', error=>errors.push(error.message));
-      await mobile.addInitScript(({limit,failAt})=>{
+      await mobile.addInitScript(({limit,failAt,legacy})=>{
         const proto = WebGL2RenderingContext.prototype;
         const get = proto.getParameter;
         proto.getParameter = function(p) {
@@ -232,16 +247,16 @@ try {
           return decode.call(this,blob,opts);
         };
         if(!localStorage.getItem('starry-sky.1')) {
-          localStorage.setItem('starry-sky.1',JSON.stringify({quality:'high',stars:1.1,posture:'lying',hour:23,sharpness:.8}));
+          localStorage.setItem('starry-sky.1',JSON.stringify({quality:legacy,stars:1.1,posture:'lying',hour:23,sharpness:.8}));
         }
-      },{limit,failAt});
+      },{limit,failAt,legacy});
       let downloads = 0;
       mobile.on('request',r=>{if (r.url().endsWith('/milkyway-16k.png')) downloads++;});
       await mobile.goto(url);
       await mobile.waitForSelector('.ready');
       assert.ok((await mobile.locator('#map-detail').textContent()).includes(expected));
       assert.equal(downloads,1);
-      assert.equal(await mobile.locator('#quality').inputValue(),'max');
+      assert.equal(await mobile.locator('#quality').inputValue(),legacy==='smooth'?'2k':'4k');
       assert.equal(await mobile.locator('#stars').inputValue(),'110');
       assert.equal(await mobile.locator('#sharpness').inputValue(),'100');
       assert.equal(await mobile.locator('#sound').getAttribute('aria-pressed'),'true');
@@ -251,11 +266,11 @@ try {
       assert.equal(await mobile.locator('#meteors').isChecked(),false);
       if(limit===4096) {
         await mobile.click('#settings');
-        await mobile.selectOption('#quality','high');
+        await mobile.selectOption('#quality','8k');
         await mobile.keyboard.press('Escape');
         await mobile.reload();
         await mobile.waitForSelector('.ready');
-        assert.equal(await mobile.locator('#quality').inputValue(),'high');
+        assert.equal(await mobile.locator('#quality').inputValue(),'8k');
       }
       await mobile.close();
     }
