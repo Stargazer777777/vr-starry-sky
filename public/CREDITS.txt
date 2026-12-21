@@ -1,0 +1,66 @@
+STARRY SKY / 星野 · 当地天空
+
+vendor/astronomy.js
+Astronomy Engine 2.1.19 by Don Cross. Unmodified JavaScript ES module.
+https://github.com/cosinekitty/astronomy
+MIT license and copyright notice retained at the top of the module.
+
+vendor/tz.js
+@photostructure/tz-lookup 11.8.0, PhotoStructure, Inc. ES module export added.
+https://github.com/photostructure/tz-lookup
+CC0 1.0 Universal. https://creativecommons.org/publicdomain/zero/1.0/
+Approximate time zone boundaries derived from timezone-boundary-builder
+and OpenStreetMap contributors. https://www.openstreetmap.org/copyright
+
+data/lroc_color_2k.jpg
+NASA's Scientific Visualization Studio, CGI Moon Kit, ID 4720.
+Visualization by Ernie Wright. LRO/LROC Wide Angle Camera, NASA/GSFC,
+Arizona State University. Global lunar color mosaic, 2048 x 1024.
+https://science.nasa.gov/svs/cgi-moon-kit/
+
+data/hyg.bin
+Adapted from the HYG Database v4.1 by David Nash / Astronexus.
+https://github.com/astronexus/HYG-Database/tree/main/hyg
+HYG v4.1 and the adapted binary catalogue are licensed under CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+The Sun and sources fainter than magnitude 9 were omitted. Records were
+sorted by magnitude, converted from J2000 RA/Dec to unit vectors and
+quantized. Missing B−V indices were assigned 0.52.
+Little-endian signed int16 records: x, y, z divided by 32767, V magnitude
+and B−V colour index divided by 1000.
+
+data/constellations.js
+Line figures adapted from ConstellationLines by Marc van der Sluys,
+Copyright (c) 2005-2026 Marc van der Sluys, hemel.waarnemen.com.
+https://github.com/MarcvdSluys/ConstellationLines
+https://doi.org/10.5281/zenodo.10397192
+Original line data licensed under CC BY 4.0.
+https://creativecommons.org/licenses/by/4.0/
+Bright Star Catalogue identifiers were mapped to the HYG v4.1 records
+above, using catalogued companions for seven close pairs. Retraced edges
+were removed. Chinese names and label directions were added. The combined
+data file is shared under CC BY-SA 4.0.
+https://creativecommons.org/licenses/by-sa/4.0/
+
+data/galaxy-8k.webp, data/galaxy-4k.webp and data/milkyway-16k.png
+Deep Star Maps 2020, Ernie Wright (USRA), NASA's Scientific Visualization
+Studio, ID 4851. Galactic Milky Way background without the bright
+Hipparcos/Tycho foreground. Linear flux binned, limited to galactic
+latitudes ±67.5 degrees, tone and colour mapped and encoded for WebGL.
+The new single-channel 16384 × 2304 luminance field uses spatially adaptive
+filtering on linear flux and separate latitude sampling in the outer bands.
+The central ±16.875° retain the source map's angular grid.
+https://science.nasa.gov/svs/deep-star-maps-2020/
+This work has made use of data from the European Space Agency (ESA)
+mission Gaia (https://www.cosmos.esa.int/gaia), processed by the Gaia Data
+Processing and Analysis Consortium (DPAC, https://www.cosmos.esa.int/web/gaia/dpac/consortium).
+Funding for the DPAC has been provided by national institutions, in
+particular the institutions participating in the Gaia Multilateral Agreement.
+The app is independent of NASA and ESA.
+
+data/text.woff and data/title.woff
+Subsets of Noto Sans SC and Noto Serif SC, Adobe. Modified and renamed.
+SIL Open Font License 1.1. See data/OFL.txt.
+
+The mountains, trees, meadow, sound synthesis and interface are original
+procedural or hand-authored work for this project.
