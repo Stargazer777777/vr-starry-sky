@@ -42,6 +42,22 @@ were removed. Chinese names and label directions were added. The combined
 data file is shared under CC BY-SA 4.0.
 https://creativecommons.org/licenses/by-sa/4.0/
 
+data/deep-sky.js
+Adapted from OpenNGC by Mattia Verga, NGC.csv and addendum.csv.
+https://github.com/mattiaverga/OpenNGC
+Selected nebulae and star clusters, converted J2000 coordinates to unit
+vectors and added Chinese labels. Included available major/minor diameters,
+position angles and V or B magnitudes. Original and adapted data licensed under
+CC BY-SA 4.0. https://creativecommons.org/licenses/by-sa/4.0/
+
+data/nebulae.webp and celestial rendering
+Procedural warm emission, cool emission and dust fields for the OpenNGC
+selection. Simulated cluster grain and planet shading. Equatorial radii
+from NASA/JPL Solar System Dynamics and approximate Saturn ring boundaries
+from the PDS Ring-Moon Systems Node.
+https://ssd.jpl.nasa.gov/planets/phys_par.html
+https://pds-rings.seti.org/saturn/saturn_rings_table.html
+
 data/galaxy-8k.webp, data/galaxy-4k.webp and data/milkyway-16k.png
 Deep Star Maps 2020, Ernie Wright (USRA), NASA's Scientific Visualization
 Studio, ID 4851. Galactic Milky Way background without the bright

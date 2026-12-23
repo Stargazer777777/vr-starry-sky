@@ -73,48 +73,52 @@ try {
     Object.defineProperty(navigator,'xr',{value:xr});
     Object.defineProperty(window,'XRWebGLLayer',{value:Layer});
     WebGL2RenderingContext.prototype.makeXRCompatible = async function(){};
-    let time = 0, ray;
+    let time = 0, ray, aimedSpace;
     window.advance = ms => {
       time += ms;
       session.dispatchEvent(new Event('visibilitychange'));
     };
     // Aim at the plane from a hand offset down and to the right of the head.
-    window.aim = (x,y,pitch=.28) => {
+    window.aim = (x,y,pitch=.28,source=controller) => {
+      aimedSpace = source.targetRaySpace;
       const c=Math.cos(pitch), s=Math.sin(pitch);
       const dx=.18-(x-600)/800, dy=-.14+(y-416)/800, dz=1.12;
       const n=Math.hypot(dx,dy,dz);
       ray = [1,0,0,0, 0,c,s,0, dx/n,(c*dy-s*dz)/n,(s*dy+c*dz)/n,0,
         .18,.43-.14*c+.2*s,-.14*s-.2*c,1];
     };
-    const getPose = space => ray && space === controller.targetRaySpace ? {transform:{matrix:ray}} : null;
-    window.trigger = type => {
+    const getPose = space => ray && space === aimedSpace ? {transform:{matrix:ray}} : null;
+    window.trigger = (type,source=controller) => {
       const e = new Event(type);
-      e.inputSource = controller;
+      e.inputSource = source;
       e.frame = {getPose};
       session.dispatchEvent(e);
     };
-    window.pick = (x,y,pitch) => {
-      aim(x,y,pitch);
-      for (const type of ['selectstart','select','selectend']) trigger(type);
+    window.pick = (x,y,pitch,source=controller) => {
+      aim(x,y,pitch,source);
+      for (const type of ['selectstart','select','selectend']) trigger(type,source);
     };
     window.saved = () => JSON.parse(localStorage.getItem('starry-sky.1'));
     window.grip = (handedness,down) => {
       const event = new Event(down ? 'squeezestart' : 'squeezeend');
-      event.inputSource = {handedness};
+      event.inputSource = handedness === 'right' ? controller : leftController;
       window.session.dispatchEvent(event);
     };
-    window.render = (pitch = .28, offset = 0, asymmetric = false) => {
+    window.render = (pitch = .28, offset = 0, asymmetric = false, cant = 0) => {
       const s = Math.sin(pitch), c = Math.cos(pitch);
       const y = .43+offset;
       const pose = {
         transform:{position:{x:0,y,z:0},matrix:[1,0,0,0,0,c,s,0,0,-s,c,0,0,y,0,1]},
-        views:[-1,1].map(side=>({
-          eye: side===-1?'left':'right',
-          projectionMatrix:new Float32Array([.97,0,0,0, 0,.935,0,0,
-            asymmetric?.084*side:0,.04,-1.0004668,-1, 0,0,-.0700163,0]),
-          transform:{position:{x:side*.032,y,z:0},
-            inverse:{matrix:[1,0,0,0,0,c,-s,0,0,s,c,0,-side*.032,-y*c,y*s,1]}},
-        })),
+        views:[-1,1].map(side=>{
+          const a = Math.cos(cant), b = side*Math.sin(cant), x = side*.032;
+          return {
+            eye: side===-1?'left':'right',
+            projectionMatrix:new Float32Array([.97,0,0,0, 0,.935,0,0,
+              asymmetric?.084*side:0,.04,-1.0004668,-1, 0,0,-.0700163,0]),
+            transform:{position:{x,y,z:0},
+              inverse:{matrix:[a,0,-b,0, -b*s,c,-a*s,0, b*c,s,a*c,0, -a*x+b*s*y,-y*c,b*x+a*s*y,1]}},
+          };
+        }),
       };
       session.renderState = session.pending;
       session.callback(time += 1000/72, {getViewerPose:()=>pose,getPose});
@@ -160,6 +164,118 @@ try {
     foveation:session.renderState.baseLayer.fixedFoveation,
   }));
   assert.deepEqual(init,{rate:72,attempts:[1,4/3],quality:'4k',width:2048,foveation:0});
+  // Near-full Moon crossing due south. Read a line through its centre in
+  // each asymmetric eye so an enlarged HUD alone cannot pass for zoom.
+  await page.clock.setFixedTime(new Date('2026-06-29T15:47:58.750Z'));
+  const magnified = await page.evaluate(()=>{
+    const gl = document.querySelector('#world').getContext('webgl2');
+    const pitch = 29.5873*Math.PI/180;
+    const {width,height} = session.renderState.baseLayer;
+    const {buttons,axes} = leftController.gamepad;
+    function measure(cant = 0) {
+      render(pitch,0,true,cant);
+      return [-1,1].map(side=>{
+        const shift = .084 + .97*Math.tan(cant);
+        const x = Math.round(width*((side+1)/2+(1-shift*side)/2));
+        const y = Math.round(height*(1-.04)/2);
+        const line = new Uint8Array(640*4);
+        gl.readPixels(x-320,y,640,1,gl.RGBA,gl.UNSIGNED_BYTE,line);
+        let lit = 0;
+        // The blue glow around the Moon extends beyond the limb.
+        for (let i=0;i<line.length;i+=4) if (line[i]>120 && line[i]+8>=line[i+1]) lit++;
+        return lit;
+      });
+    }
+    const native = measure();
+    trigger('selectstart',leftController);
+    const start = measure();
+    axes[2] = .55;
+    axes[3] = -1;
+    const move = frames => {
+      for (let i=1; i<frames; i++) render(pitch,0,true);
+      return measure();
+    };
+    const up = move(48);
+    const max = move(144);
+    const shot = captureEye();
+    // Moonlight should fill every corner of both eyes, without a circular mask.
+    const corners = [];
+    for (const x of [1,width-2,width+1,2*width-2]) for (const y of [1,height-2]) {
+      const pixel = new Uint8Array(4);
+      gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+      corners.push(pixel[2]);
+    }
+    const canted = measure(5*Math.PI/180);
+    // Measure the vertical motion of the lunar disc under the same small
+    // pitch change, first holding the trigger, then re-aiming on each press.
+    axes[3] = 0;
+    function moonCentres(degrees) {
+      const cant = 5*Math.PI/180;
+      render(pitch+degrees*Math.PI/180,0,true,cant);
+      return [-1,1].map(side=>{
+        const x = Math.round(width*((side+1)/2+(1-(.084+.97*Math.tan(cant))*side)/2));
+        const line = new Uint8Array(height*4);
+        gl.readPixels(x,0,1,height,gl.RGBA,gl.UNSIGNED_BYTE,line);
+        let first = height, last = -1;
+        for (let y=0; y<height; y++) {
+          if (line[4*y]>120 && line[4*y]+8>=line[4*y+1]) {
+            first = Math.min(first,y);
+            last = y;
+          }
+        }
+        if (last-first<500 || last-first>600) throw Error('Missing lunar limb');
+        return (first+last)/2;
+      });
+    }
+    const low = moonCentres(-.05), high = moonCentres(.05);
+    const reaim = degrees => {
+      trigger('selectend',leftController);
+      render(pitch,0,true);
+      trigger('selectstart',leftController);
+      return moonCentres(degrees);
+    };
+    const rawLow = reaim(-.05), rawHigh = reaim(.05);
+    const motion = high.map((y,i)=>({held:low[i]-y, fresh:rawLow[i]-rawHigh[i]}));
+    reaim(0);
+    axes[3] = 1;
+    const down = move(48);
+    trigger('select',leftController);
+    trigger('selectend',leftController);
+    const released = measure();
+    axes[2] = axes[3] = 0;
+    buttons[0].pressed = true;
+    const resumed = measure();
+    buttons[0].pressed = false;
+    trigger('selectstart',leftController);
+    session.inputSources = [controller];
+    const removed = new Event('inputsourceschange');
+    removed.removed = [leftController];
+    session.dispatchEvent(removed);
+    const disconnected = measure();
+    session.inputSources = [leftController,controller];
+    session.dispatchEvent(new Event('inputsourceschange'));
+    const restored = measure();
+    return {native,start,up,max,canted,corners,motion,down,released,resumed,disconnected,restored,shot,error:gl.getError()};
+  });
+  await writeFile('artifacts/vr-zoom.png',Buffer.from(magnified.shot,'base64'));
+  const {native:normal,start,up,max,canted,down,released,resumed,restored,error} = magnified;
+  console.log('Stereo lunar diameters',{normal,start,up,max,canted,down,released});
+  assert.equal(error,0);
+  assert.ok(magnified.corners.every(blue=>blue>100),magnified.corners.join(','));
+  for (const [pair,zoom] of [[normal,1],[start,4],[up,8],[max,64],[down,32]]) {
+    for (const diameter of pair) assert.ok(Math.abs(diameter-8.58*zoom)<4,diameter+' at '+zoom+'×');
+  }
+  for (const diameter of canted) assert.ok(Math.abs(diameter-554)<4);
+  console.log('64× lunar motion in pixels for 0.1° of pitch',magnified.motion);
+  for (const {held,fresh} of magnified.motion) {
+    assert.ok(held>=1 && held<=3, 'Stabilised motion: '+held);
+    assert.ok(fresh>110 && fresh<120, 'Fresh aim motion: '+fresh);
+  }
+  assert.deepEqual(released,normal);
+  assert.deepEqual(resumed,down);
+  assert.deepEqual(magnified.disconnected,normal);
+  assert.deepEqual(restored,normal);
+  await page.clock.setFixedTime(new Date('2026-07-14T14:00:00Z'));
   const level = await page.evaluate(()=>frame(.28));
   console.log('Parallel views',level);
   assert.equal(level.error,0);
@@ -245,10 +361,71 @@ try {
   assert.ok(overlay.offAxis.highlights>level.highlights+100 && overlay.offAxis.rightHighlights>level.rightHighlights+100);
   assert.equal(overlay.restored.highlights,level.highlights);
   assert.equal(overlay.restored.contrast,level.contrast);
+  const cycled = await page.evaluate(()=>{
+    const states = [];
+    function record() {
+      const {constellations,overlayMode} = saved();
+      states.push([constellations,overlayMode,document.getElementById('overlayMode').value]);
+    }
+    function tap(hand) {
+      grip(hand,true);
+      grip(hand,false);
+      render();
+      record();
+    }
+    // Both the gamepad and the event describe the same physical press.
+    const button = controller.gamepad.buttons[1];
+    grip('right',true);
+    button.pressed = true;
+    render();
+    render();
+    record();
+    grip('right',false);
+    button.pressed = false;
+    render();
+    aButton.pressed = true;
+    const nebulae = frame();
+    record();
+    aButton.pressed = false;
+    render();
+    tap('right');
+    advance(2000);
+    const clusters = frame();
+    const shot = captureEye();
+    tap('right');
+    tap('right');
+    tap('left');
+    // The A switch keeps the selected mode even when no planets are up.
+    aButton.pressed = true;
+    render();
+    record();
+    aButton.pressed = false;
+    render();
+    tap('right');
+    return {states,nebulae,clusters,shot,off:saved()};
+  });
+  assert.deepEqual(cycled.states,[
+    [false,'nebulae'],[true,'nebulae'],[true,'clusters'],[true,'planets'],
+    [true,'constellations'],[true,'planets'],[false,'planets'],[false,'constellations'],
+  ].map(([on,mode])=>[on,mode,mode]));
+  for (const stats of [cycled.nebulae,cycled.clusters]) {
+    assert.equal(stats.error,0);
+    assert.ok(stats.highlights>level.highlights+100 && stats.rightHighlights>level.rightHighlights+100);
+    assert.ok(stats.skyDiff<12000);
+  }
+  assert.deepEqual(cycled.off,overlay.off);
+  await writeFile('artifacts/vr-clusters.png',Buffer.from(cycled.shot,'base64'));
   const menu = await page.evaluate(()=>{
-    aim(1120,164);
+    // Opening settings mid-zoom must not click the noise switch on release.
+    aim(1120,164,.28,leftController);
+    trigger('selectstart',leftController);
+    leftController.gamepad.buttons[0].value = .85;
+    render();
     bButton.pressed = true;
     render();
+    leftController.gamepad.buttons[0].value = 0;
+    trigger('select',leftController);
+    trigger('selectend',leftController);
     // A held B must not close the menu on the next frame.
     const stats = frame(.28,0,true);
     return {stats,shot:captureEye(),defaultNoise:saved().denoise};
@@ -258,6 +435,21 @@ try {
   assert.equal(menu.stats.error,0);
   assert.equal(menu.defaultNoise,1);
   assert.ok(menu.stats.highlights>level.highlights+5000 && menu.stats.rightHighlights>level.rightHighlights+5000);
+  const selected = await page.evaluate(()=>{
+    pick(750,780,.28,leftController);
+    render();
+    const picked = saved();
+    leftController.gamepad.buttons[1].value = .9;
+    render(); render();
+    const previous = saved();
+    leftController.gamepad.buttons[1].value = 0;
+    render();
+    pick(532,780);
+    render();
+    return [picked,previous,saved()];
+  });
+  assert.deepEqual(selected.map(s=>[s.overlayMode,s.constellations]),
+    [['clusters',false],['nebulae',false],['constellations',false]]);
   const location = await page.evaluate(()=>{
     pick(750,59);
     render();
@@ -373,6 +565,7 @@ try {
     return {unfiltered,squeezed,settings:saved()};
   });
   assert.equal(comparison.settings.denoise,0);
+  assert.equal(comparison.settings.overlayMode,'nebulae');
   assert.equal(comparison.settings.stars,1);
   assert.ok(comparison.unfiltered.contrast > 1.2*level.contrast);
   assert.equal(comparison.unfiltered.contrast,comparison.squeezed.contrast);
@@ -420,10 +613,12 @@ try {
   assert.match(await page.locator('#xr-details').textContent(),/4K.*1\.33×.*2048 × 2192.*72\.0/);
   assert.equal(await page.locator('#denoiseSwitch').getAttribute('aria-checked'),'false');
   assert.equal(await page.locator('#sharpness').inputValue(),'80');
+  assert.equal(await page.locator('#overlayMode').inputValue(),'nebulae');
   assert.ok(await page.locator('#meteors').isChecked());
   await page.reload();
   await page.waitForSelector('.ready');
   assert.equal(await page.locator('#denoise').inputValue(),'0');
+  assert.equal(await page.locator('#overlayMode').inputValue(),'nebulae');
   assert.equal(await page.locator('#sharpness').inputValue(),'80');
   await page.click('#settings');
   await page.selectOption('#posture','seated');
@@ -503,6 +698,9 @@ try {
     // No right B exposed, even though the left controller still has Y and Menu.
     controller.gamepad.buttons.length = 5;
     session.dispatchEvent(new Event('inputsourceschange'));
+    // Only the right trigger should open settings in the fallback path.
+    pick(1090,162,.28,leftController);
+    render();
     pick(1090,162);
     render();
     pick(1090,162);
@@ -527,6 +725,7 @@ try {
   assert.equal(restore.state.fireflies,true);
   assert.equal(restore.state.naked,false);
   assert.equal(restore.state.constellations,false);
+  assert.equal(restore.state.overlayMode,'constellations');
   assert.equal(restore.state.meteors,false);
   assert.equal(restore.state.hour,undefined);
   assert.equal(restore.state.denoise,1);
@@ -561,7 +760,7 @@ try {
   await page.evaluate(()=>session.end());
   assert.match(await page.locator('#xr-details').textContent(),/8K.*1×.*4096 × 512/);
   assert.deepEqual(failures,[]);
-  console.log('Stereo, A overlay, B menu, X/Y/Menu and grip isolation, trigger fallback, hand input, re-entry, quality switch and memory fallback passed.');
+  console.log('Stereo, A overlay, grip cycling, B menu, X/Y/Menu isolation, trigger fallback, hand input, re-entry, quality switch and memory fallback passed.');
 } finally {
   await browser.close();
   server.close();

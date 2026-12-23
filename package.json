@@ -1,13 +1,13 @@
 {
   "name": "starry-sky-xr",
-  "version": "2.1.0",
+  "version": "2.4.3",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
     "quest": "node quest.mjs",
     "test": "node --test tests/sky.test.mjs tests/server.test.mjs",
-    "test:browser": "node tests/browser.mjs && node tests/local-sky.mjs && node tests/stereo.mjs && node tests/constellations.mjs && node tests/meteors.mjs && node tests/fireflies.mjs && node tests/photometry.mjs && node tests/clarity.mjs"
+    "test:browser": "node tests/browser.mjs && node tests/local-sky.mjs && node tests/stereo.mjs && node tests/constellations.mjs && node tests/overlays.mjs && node tests/celestial.mjs && node tests/meteors.mjs && node tests/fireflies.mjs && node tests/photometry.mjs && node tests/clarity.mjs"
   },
   "engines": {"node": ">=20"}
 }

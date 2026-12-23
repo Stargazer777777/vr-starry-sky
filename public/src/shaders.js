@@ -174,21 +174,115 @@ void main() {
   color = vec4(rgb*exposure*cover,cover);
 }`];
 
-export const stars = [vertex + `
+// Oriented tangent planes on the celestial sphere. A small optical footprint
+// keeps unresolved objects stable on a wide lens and vanishes as we zoom in.
+export const deepSky = [vertex + `
+layout(location = 1) in vec4 shape; // tangent radii, position angle, magnitude
+layout(location = 2) in float kind;
+uniform float focal;
+out vec2 local;
+out float altitude;
+flat out float brightness;
+flat out float material;
+void main(){
+  vec3 east = normalize(vec3(-position.y,position.x,0.));
+  vec3 north = cross(position,east);
+  float s = sin(shape.z), c = cos(shape.z);
+  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1)*2.-1.;
+  local = corner * 3.;
+  vec2 extent = shape.xy*focal;
+  float blur = kind >= 0. ? mix(1.5,2.75,smoothstep(.25,3.,extent.x)) : 1.95;
+  vec2 p = local * sqrt(extent*extent + blur*blur)/focal;
+  vec3 dir = sky * (position - p.x*(s*east+c*north) + p.y*(c*east-s*north));
+  altitude = dir.y;
+  material = kind;
+  brightness = clamp(exp2((6.-shape.w)*.17),.47,1.53);
+  gl_Position = projection * vec4(view*dir,1.);
+}`, fragment + `
+uniform highp sampler2D fields;
+uniform float gain, visibility, chroma;
+in vec2 local;
+in float altitude;
+flat in float brightness;
+flat in float material;
+void main(){
+  vec3 light;
+  float dust = 0.;
+  if (material >= 0.) {
+    vec2 tile = vec2(mod(material,6.),floor(material/6.));
+    vec3 field = texture(fields, (tile+.5+local/6.)/6.).rgb;
+    light = field.r*vec3(.72,.19,.29) + field.g*vec3(.19,.58,.73);
+    dust = field.b*.76;
+  } else {
+    float r2 = dot(local,local);
+    if (material < -1.5) {
+      light = vec3(1.,.86,.68) * (.49/(1.+22.*r2) + .105*exp2(-2.9*r2));
+    } else {
+      light = vec3(.55,.74,1.) * (.11*exp2(-2.4*r2) + .032*exp2(-.98*r2));
+    }
+  }
+  float air = smoothstep(.001,.104,altitude) * (1.-.48*exp2(-5.2*max(0.,altitude)));
+  light = mix(vec3(dot(light,vec3(.24,.66,.1))),light,chroma);
+  color = vec4(max(light,vec3(0.))*brightness*air*gain,dust*air*visibility);
+}`];
+
+// Stars and unresolved planets share one optical profile in eye-buffer pixels.
+const pointVertex = vertex + `
+uniform vec4 viewport;
+uniform float chroma;
+uniform float sharpness;
+flat out vec2 center;
+flat out vec4 profile;
+float pointScale(float focal, float depth){
+  // Compensate part of the tangential projection stretch toward the lenses'
+  // periphery. Keep the core narrow when moving through the centre.
+  return clamp(pow(focal/780., .72), .87, 2.6) * min(1.32, inversesqrt(depth));
+}
+float preparePoint(vec4 clip, float mag, float size){
+  center = viewport.xy + (.5 + .5 * clip.xy/clip.w) * viewport.zw;
+  float bright = 1.-smoothstep(-.8, 4.9, mag);
+  float baseSigma = max(.55, (.56 + bright*.60 + .13*(1.-smoothstep(3.,6.5,mag))) * size);
+  // Keep a minimum width so a point crossing a pixel corner still illuminates
+  // its neighbours during a turn.
+  float sigma = max(.44, baseSigma * (1. - (.40-.12*bright)*sharpness));
+  float haloSigma = mix(baseSigma, sigma, .42);
+  // Preserve the integrated light of faint sources as their area shrinks.
+  // Taper the correction on bright sources to avoid clipping their colour.
+  float areaRatio = (baseSigma*baseSigma) / (sigma*sigma);
+  float coreGain = mix(1., areaRatio, smoothstep(1.5,6.,mag));
+  profile = vec4(.72135/(sigma*sigma), bright*(1.-.40*sharpness), 1./(haloSigma*haloSigma), coreGain);
+  return ceil(7.*sigma + 20.*bright*haloSigma + 2.);
+}
+`;
+
+const pointFragment = fragment + `
+flat in vec2 center;
+flat in vec4 profile;
+float pointResponse(){
+  // Use an unrounded centroid, even on GPUs that snap point sprite bounds.
+  vec2 d = gl_FragCoord.xy - center;
+  float rr = dot(d,d);
+  // Integrate the core over a 2×2 grid inside the output pixel. This also
+  // applies when the browser caps the XR layer at its native resolution.
+  vec4 quadrants = vec4(d.x+d.y, d.x-d.y, -d.x+d.y, -d.x-d.y);
+  float core = dot(exp2(-profile.x*(rr+.125+.5*quadrants)), vec4(.25));
+  float wing = 1. / (1.+rr*profile.z*.125);
+  float veil = profile.y * (.21*wing*wing + .048*exp2(-rr*profile.z*.018));
+  return profile.w * core + veil;
+}
+`;
+
+export const stars = [pointVertex + `
 layout(location = 1) in float magnitude;
 layout(location = 2) in vec3 tint;
 layout(location = 3) in float seed;
-uniform vec4 viewport;
 uniform float time;
 uniform float twinkle;
-uniform float chroma;
 uniform float gain;
-uniform float sharpness;
 uniform float limit;
 uniform float denoise;
-flat out vec2 center;
+uniform bool members;
 flat out vec3 energy;
-flat out vec4 profile;
 void main(){
   vec3 dir = sky * position;
   vec4 clip = projection * vec4(view * dir, 1.);
@@ -199,7 +293,6 @@ void main(){
     return;
   }
   gl_Position = clip;
-  center = viewport.xy + (.5 + .5 * clip.xy/clip.w) * viewport.zw;
   // More extinction and faster, stronger scintillation close to the horizon.
   float air = min(16., 1./(alt+.028));
   float mag = magnitude + .136*max(0.,air-1.);
@@ -211,44 +304,101 @@ void main(){
     sin(time*(13.1-seed*2.2) + phase*.31)*.16;
   float faint = smoothstep(6.1, 8.7, mag) * denoise;
   float scintillation = 1. + twinkle*(1.-.9*faint)*(.14+.29*exp2(-alt*4.))*flicker;
-  float bright = 1.-smoothstep(-.8, 4.9, mag);
   float f = viewport.w * projection[1][1] * .5;
-  float size = clamp(pow(f/780., .72), .87, 2.6);
-  // Compensate part of the tangential projection stretch toward the lenses'
-  // periphery. Keep the core narrow when moving the star through the centre.
-  size *= min(1.32, inversesqrt(clip.w));
-  float baseSigma = max(.55, (.56 + bright*.60 + .13*(1.-smoothstep(3.,6.5,mag))) * size);
-  // Focus the core in eye-buffer pixels. Keep a minimum width so a star
-  // crossing a pixel corner still illuminates its neighbours during a turn.
-  float sigma = max(.44, baseSigma * (1. - (.40-.12*bright)*sharpness));
-  float haloSigma = mix(baseSigma, sigma, .42);
-  // Preserve the integrated light of faint stars as their area shrinks.
-  // Taper the correction on bright stars to avoid clipping their colour.
-  float areaRatio = (baseSigma*baseSigma) / (sigma*sigma);
-  float coreGain = mix(1., areaRatio, smoothstep(1.5,6.,mag));
+  float size = pointScale(f,clip.w);
+  gl_PointSize = preparePoint(clip,mag,size);
   float peak = min(1.55, 1.4*exp2(-.45 * (mag-1.88)));
   float fade = 1.-smoothstep(limit-1.45, limit+.1, mag);
   vec3 rgb = mix(vec3(1.), tint, chroma);
   rgb.gb *= 1. - vec2(.009,.023)*max(air-1.,0.);
   energy = max(vec3(.04),rgb) * (peak*scintillation*horizon*fade*gain*(1.-.55*faint));
-  profile = vec4(.72135/(sigma*sigma), bright*(1.-.40*sharpness), 1./(haloSigma*haloSigma), coreGain);
-  gl_PointSize = ceil(7.*sigma + 20.*bright*haloSigma + 2.);
-}`, fragment + `
-flat in vec2 center;
+  // For the cluster pass seed carries angular spacing. Resolve individual
+  // specks gradually, leaving the integrated glow to the wide-field pass.
+  if (members) energy *= 1.12*smoothstep(0.,11.,f*seed/size);
+}`, pointFragment + `
 flat in vec3 energy;
-flat in vec4 profile;
 void main(){
-  // Use an unrounded centroid, even on GPUs that snap point sprite bounds.
-  // A Gaussian pixel response distributes a sub-pixel star across neighbours.
-  vec2 d = gl_FragCoord.xy - center;
-  float rr = dot(d,d);
-  // Integrate the core over a 2×2 grid inside the output pixel. This also
-  // applies when the browser caps the XR layer at its native resolution.
-  vec4 quadrants = vec4(d.x+d.y, d.x-d.y, -d.x+d.y, -d.x-d.y);
-  float core = dot(exp2(-profile.x*(rr+.125+.5*quadrants)), vec4(.25));
-  float wing = 1. / (1.+rr*profile.z*.125);
-  float veil = profile.y * (.21*wing*wing + .048*exp2(-rr*profile.z*.018));
-  color = vec4(energy * (profile.w * core + veil), 0.);
+  color = vec4(energy * pointResponse(), 0.);
+}`];
+
+// A steady point at normal scale, resolving continuously into a sunlit disc
+// once the angular radius covers several pixels. Local +Y is projected north.
+export const planets = [pointVertex + `
+layout(location = 1) in vec3 pole;
+layout(location = 2) in vec3 sunlight;
+layout(location = 3) in vec3 tint;
+layout(location = 4) in vec3 body; // tangent radius, visual magnitude, band type
+uniform float focal;
+out vec2 px;
+flat out vec3 hue, light;
+flat out vec4 shape;
+flat out vec2 intensity;
+void main(){
+  vec4 clip = projection * vec4(view * position, 1.);
+  if (clip.w < .01) {
+    gl_Position = vec4(2.,2.,2.,1.);
+    return;
+  }
+  vec3 right = normalize(cross(position,pole));
+  vec3 up = cross(right,position);
+  light = normalize(sunlight * mat3(right,up,-position));
+  float tilt = dot(pole,-position);
+  float air = min(16.,1./(position.y+.028))-1.;
+  float mag = body.y + .136*max(0.,air);
+  float diameter = preparePoint(clip,mag,pointScale(focal,clip.w));
+  float radius = body.x*focal;
+  float resolved = smoothstep(.85,3.1,radius);
+  vec2 corner = vec2(gl_VertexID & 1,gl_VertexID >> 1)*2.-1.;
+  // The disc and rings stay in their own tangent plane at every sharpness.
+  px = corner*max(resolved < 1. ? .5*diameter : 0.,2.45*radius+2.);
+  shape = vec4(radius,resolved,tilt,body.z);
+  hue = mix(vec3(1.),tint,chroma);
+  hue.gb *= 1.-vec2(.009,.023)*max(0.,air);
+  intensity = vec2(min(2.15,1.35*exp2(-.34*(mag-1.8))),smoothstep(0.,.063,position.y));
+  gl_Position = projection * vec4(view*(position+(px.x*right+px.y*up)/focal),1.);
+}`, pointFragment + `
+in vec2 px;
+flat in vec3 hue, light;
+flat in vec4 shape;
+flat in vec2 intensity;
+uniform float gain;
+void main(){
+  float radius = shape.x, resolved = shape.y, tilt = shape.z, bands = shape.w;
+  vec3 point = resolved < 1. ? hue*intensity.x*pointResponse() : vec3(0.);
+  vec4 disc = vec4(0.);
+  if (resolved > 0.) {
+    vec2 p = px/radius;
+    float aa = .6/radius;
+    float r = length(p);
+    float cover = 1.-smoothstep(1.-aa,1.+aa,r);
+    vec3 normal = vec3(p,sqrt(max(0.,1.-r*r)));
+    float incidence = dot(light,normal);
+    float lit = smoothstep(-aa,aa,incidence);
+    float shading = .32+.68*sqrt(max(0.,incidence));
+    vec3 surface = hue;
+    if (bands > .5) {
+      float lat = normal.y*sqrt(max(0.,1.-tilt*tilt))+normal.z*tilt;
+      float belt = exp(-pow(abs(abs(lat)-.28)/.102,2.));
+      float clouds = .05*sin(30.*lat)+.025*sin(74.*lat);
+      surface *= 1. + smoothstep(3.,14.,radius)*(clouds-.19*lat*lat-
+        belt*(bands < 1.5 ? vec3(.15,.31,.43) : vec3(.04,.09,.12)));
+    }
+    disc = vec4(surface*shading*lit*cover,lit*cover);
+    // Intersect the ray with the equatorial plane of Saturn. Suppress the
+    // far arc behind the globe and fade subpixel rings near an equinox.
+    if (bands > 1.5) {
+      float opening = max(.001,abs(tilt));
+      float d = length(vec2(p.x,p.y/opening));
+      float w = min(.24,aa/opening);
+      float rings = .26*smoothstep(1.24-w,1.24+w,d) + .69*smoothstep(1.53-w,1.53+w,d)
+                  - .89*smoothstep(1.95-w,1.95+w,d) + .68*smoothstep(2.03-w,2.03+w,d)
+                  - .74*smoothstep(2.27-w,2.27+w,d);
+      rings *= smoothstep(0.,1.,opening*radius)*(p.y*tilt < 0. ? 1. : 1.-cover);
+      disc = mix(disc,vec4(.86,.78,.65,1.),clamp(rings,0.,1.));
+    }
+  }
+  float fade = intensity.y*gain;
+  color = vec4(mix(point,disc.rgb,resolved)*fade,disc.a*resolved*min(1.,fade));
 }`];
 
 // A narrow quad in the plane tangent to the sky. Perspective interpolation
@@ -344,9 +494,11 @@ void main(){
   color = vec4(vec3(.45,.75,1.) * alpha, alpha);
 }`];
 
-export const constellationNames = [vertex + `
-layout(location = 1) in vec2 origin;
-uniform vec2 cell, size;
+export const overlayLabels = [vertex + `
+layout(location = 1) in vec4 rect;
+layout(location = 2) in vec2 offset;
+uniform vec2 scale;
+uniform highp sampler2D atlas;
 uniform bool preview, flatHorizon;
 uniform highp sampler2D relief;
 out vec2 uv;
@@ -358,7 +510,8 @@ void main(){
     return;
   }
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
-  uv = origin + corner * cell;
+  uv = (rect.xy + corner * rect.zw) / vec2(textureSize(atlas,0));
+  vec2 size = rect.zw * scale;
   opacity = smoothstep(.04,.14,dir.y);
   if (!flatHorizon && dir.y < .33) {
     // Invert makeHorizon's cylindrical map. Check a patch just below the
@@ -369,6 +522,12 @@ void main(){
     opacity *= 1. - smoothstep(.03,.36,textureLod(relief,patchUV,lod).a);
   }
   gl_Position = projection * vec4(view * dir, 1.);
+  // A preview caption should leave the screen along with its marker.
+  if (preview && gl_Position.w > .0) {
+    vec2 margin = (1. - abs(gl_Position.xy/gl_Position.w)) / scale;
+    opacity *= smoothstep(0.,32.,min(margin.x,margin.y));
+  }
+  gl_Position.xy += offset * vec2(2.,-2.) * scale * gl_Position.w;
   // In stereo, a name crossing one eye's edge must remain visible to the other.
   if (preview && gl_Position.w > .0) {
     vec2 margin = (1. - abs(gl_Position.xy/gl_Position.w)) / size;

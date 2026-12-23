@@ -1,7 +1,9 @@
-import {clamp, makeDome, readCatalog} from './sky.js';
+import {clamp, makeDome, planetNames, readCatalog} from './sky.js';
+import {makeDeepSky, planetLayout, writePlanets} from './celestial.js';
 import {makeFireflies, makeGround, makeHorizon, makeMeadow, visibleRanges} from './meadow.js';
 import {createMeteorShower} from './meteors.js';
 import {constellations} from '../data/constellations.js';
+import {fontSize, layoutMarkers, makeOverlayAtlas, markerCapacity} from './overlays.js';
 import * as shaders from './shaders.js';
 
 export const defaultSharpness = 1;
@@ -55,6 +57,28 @@ function upload(gl, {vertices, indices, quads, stream}, layout) {
   };
 }
 
+function createPlanets(gl) {
+  const planets = program(gl,shaders.planets);
+  const stride = planetLayout.reduce((a,b) => a+b);
+  const vertices = new Float32Array(Object.keys(planetNames).length*stride);
+  const stream = gl.createBuffer();
+  const draw = upload(gl,{vertices,stream,quads:true},planetLayout);
+  let lastSky, count;
+  return (usePointSource, sky, focal, settings) => {
+    if (lastSky !== sky) {
+      lastSky = sky;
+      count = writePlanets(vertices,sky.planets);
+      gl.bindBuffer(gl.ARRAY_BUFFER,stream);
+      if (count) gl.bufferSubData(gl.ARRAY_BUFFER,0,vertices,0,count*stride);
+    }
+    if (!count) return;
+    const u = usePointSource(planets);
+    gl.uniform1f(u.focal,focal);
+    gl.uniform1f(u.gain,Math.sqrt(settings.exposure)*sky.darkness*(1-.23*sky.moonlight));
+    draw(count);
+  };
+}
+
 function createMeteors(gl) {
   const streaks = program(gl, shaders.meteors);
   const stream = gl.createBuffer();
@@ -100,35 +124,14 @@ function createMeteors(gl) {
   };
 }
 
-// Each instance is a pair of actual catalogue directions or a name in a
-// shared text atlas. Only the camera uniforms change when the viewer turns.
-function createConstellations(gl, catalog, horizon) {
+function createOverlays(gl, catalog, horizon) {
   const lines = [], labels = [];
-  const atlas = document.createElement('canvas');
-  const columns = 8, rows = Math.ceil(constellations.length/columns);
-  const fontSize = 40, cellWidth = 200, cellHeight = 64;
-  atlas.width = columns*cellWidth;
-  atlas.height = rows*cellHeight;
-  const ctx = atlas.getContext('2d');
-  ctx.font = fontSize + 'px StarText,"Microsoft YaHei",sans-serif';
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'center';
-  ctx.letterSpacing = '3px';
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = '#041025df';
-  ctx.fillStyle = '#c1e4ff';
-  ctx.shadowColor = '#01091d';
-  ctx.shadowBlur = 6;
+  const {atlas,cells} = makeOverlayAtlas();
   const star = i => catalog.vertices.subarray(i*8, i*8+3);
-  constellations.forEach(({name,anchor,lines:edges}, i) => {
+  for (const {id,anchor,lines:edges} of constellations) {
     for (const [a,b] of edges) lines.push(...star(a), ...star(b));
-    const x = i%columns, y = Math.floor(i/columns);
-    labels.push(...anchor, x/columns, y/rows);
-    const cx = (x+.5)*cellWidth, cy = (y+.5)*cellHeight;
-    ctx.strokeText(name,cx,cy);
-    ctx.fillText(name,cx,cy);
-  });
+    labels.push(...anchor,...cells.get(id).rect,0,0);
+  }
   const map = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, map);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -137,34 +140,48 @@ function createConstellations(gl, catalog, horizon) {
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   const strokes = program(gl, shaders.constellationLines);
-  const names = program(gl, shaders.constellationNames);
+  const names = program(gl, shaders.overlayLabels);
   const drawLines = upload(gl, {vertices:new Float32Array(lines), quads:true}, [3,3]);
-  const drawNames = upload(gl, {vertices:new Float32Array(labels), quads:true}, [3,2]);
+  const drawNames = upload(gl, {vertices:new Float32Array(labels), quads:true}, [3,4,2]);
+  const stream = gl.createBuffer(), vertices = new Float32Array(markerCapacity*9);
+  const drawMarkers = upload(gl, {vertices,stream,quads:true}, [3,4,2]);
+  let lastTime, lastMode, lastSky, count;
 
-  return (use, sky, {width,height,pixelRatio}, projection, flatHorizon) => {
+  return (use, sky, {width,height,pixelRatio}, projection, view, seconds, settings, zoom) => {
+    const mode = settings.overlayMode ?? 'constellations';
     // Keep angular size stable in XR and cap text size when zooming on a screen.
-    const size = .024 * height * projection[5] * .5;
+    const focal = height * projection[5] * .5;
+    const size = .024 * focal / zoom;
     const pixels = pixelRatio
       ? clamp(size, clamp(height*.024, 11*pixelRatio, 14*pixelRatio), 22*pixelRatio)
       : size;
-    let u = use(strokes);
-    gl.uniformMatrix3fv(u.sky, false, sky);
-    gl.uniform2f(u.resolution, width, height);
-    gl.uniform1f(u.stroke, Math.max(1, pixels*.068));
-    drawLines();
-    u = use(names);
-    gl.uniformMatrix3fv(u.sky, false, sky);
-    gl.uniform2f(u.cell, 1/columns, 1/rows);
-    gl.uniform2f(u.size, pixels*cellWidth/(fontSize*width), pixels*cellHeight/(fontSize*height));
+    if (mode === 'constellations') {
+      const u = use(strokes);
+      gl.uniformMatrix3fv(u.sky, false, sky.stars);
+      gl.uniform2f(u.resolution, width, height);
+      gl.uniform1f(u.stroke, Math.max(1, pixels*.068));
+      drawLines();
+    } else if (seconds !== lastTime || mode !== lastMode || sky !== lastSky) {
+      lastTime = seconds;
+      lastMode = mode;
+      lastSky = sky;
+      count = layoutMarkers(vertices,cells,mode,sky,view,focal*fontSize/pixels);
+      gl.bindBuffer(gl.ARRAY_BUFFER,stream);
+      if (count) gl.bufferSubData(gl.ARRAY_BUFFER,0,vertices,0,count*9);
+    }
+    const u = use(names);
+    gl.uniformMatrix3fv(u.sky, false, sky.stars);
+    gl.uniform2f(u.scale, pixels/(fontSize*width), pixels/(fontSize*height));
     gl.uniform1i(u.preview, pixelRatio ? 1 : 0);
-    gl.uniform1i(u.flatHorizon,flatHorizon ? 1 : 0);
+    gl.uniform1i(u.flatHorizon,settings.flatHorizon ? 1 : 0);
     gl.bindTexture(gl.TEXTURE_2D, map);
     gl.uniform1i(u.atlas, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, horizon);
     gl.uniform1i(u.relief, 1);
     gl.activeTexture(gl.TEXTURE0);
-    drawNames();
+    if (mode === 'constellations') drawNames();
+    else drawMarkers(count);
   };
 }
 
@@ -198,6 +215,8 @@ async function texture(gl, name, width, source) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    // Leave at least 8 texels per nebula so neighbouring tiles never mix.
+    if (name === 'nebulae') gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 5);
     gl.texImage2D(gl.TEXTURE_2D, 0, mono ? gl.R8 : gl.RGBA, mono ? gl.RED : gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
     gl.generateMipmap(gl.TEXTURE_2D);
     if (gl.getError() !== gl.NO_ERROR) throw Error('纹理超出显存限制');
@@ -293,30 +312,37 @@ export async function createRenderer(canvas) {
   const map = full ? texture(gl, 'galaxy-8k').catch(() => texture(gl, 'galaxy-4k')) : texture(gl, 'galaxy-4k');
   const relief = texture(gl, 'horizon');
   const lunarMap = texture(gl, 'lroc_color_2k.jpg');
+  const fields = texture(gl, 'nebulae');
   const skyProgram = program(gl, shaders.dome);
   const discProgram = program(gl, shaders.disc);
   const starsProgram = program(gl, shaders.stars);
+  const deepProgram = program(gl, shaders.deepSky);
   const groundProgram = program(gl, shaders.meadow);
   const fireflyProgram = program(gl, shaders.fireflies);
   const horizonProgram = program(gl, shaders.horizon);
   const drawSky = upload(gl, makeDome(), [3,2]);
+  const deep = makeDeepSky();
+  const drawDeepSky = upload(gl, {vertices:deep.patches,quads:true}, [3,4,1]);
+  const drawMembers = upload(gl, {vertices:deep.members}, [3,1,3,1]);
+  const drawPlanets = createPlanets(gl);
   const drawHills = upload(gl, makeHorizon(), [3,2]);
   const drawGround = upload(gl, makeGround(), [3,3,1]);
   const grass = makeMeadow();
   const groups = grass.groups;
   const drawGrass = upload(gl, grass, [3,3,1]);
   const drawFireflies = upload(gl, makeFireflies(), [3,4]);
-  const [catalog, galaxy, horizon, moonMap] = await Promise.all([data, map, relief, lunarMap, textFont]);
-  const drawConstellations = createConstellations(gl, catalog, horizon);
+  const [catalog, galaxy, horizon, moonMap, nebulaMap] = await Promise.all([data, map, relief, lunarMap, fields, textFont]);
+  const drawOverlay = createOverlays(gl, catalog, horizon);
   // Decode the 16K scalar field after releasing the RGB ImageBitmaps. R8
   // limits the GPU cost to 48 MiB including its mip chain at full resolution.
   const flux = await luminanceTexture(gl, maxSize);
   const drawStars = upload(gl, catalog, [3,1,3,1]);
   const drawMeteors = createMeteors(gl);
   const brightCount = catalog.brightCount;
-  function draw({projection, view, eye, viewport}, seconds, settings, sky) {
+  function draw({projection, view, eye, viewport, zoom = 1}, seconds, settings, sky) {
     const {sun, moon, daylight, darkness, moonlight} = sky;
     const {x,y,width,height} = viewport;
+    const focal = height*projection[5]*.5;
     gl.viewport(x,y,width,height);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(x,y,width,height);
@@ -332,6 +358,13 @@ export async function createRenderer(canvas) {
       const u = p.uniforms;
       gl.uniformMatrix4fv(u.projection, false, projection);
       gl.uniformMatrix3fv(u.view, false, view);
+      return u;
+    }
+    function usePointSource(p) {
+      const u = use(p);
+      gl.uniform4f(u.viewport, x,y,width,height);
+      gl.uniform1f(u.chroma, settings.chroma);
+      gl.uniform1f(u.sharpness, settings.sharpness ?? defaultSharpness);
       return u;
     }
     function lighting(u) {
@@ -359,21 +392,38 @@ export async function createRenderer(canvas) {
     drawSky();
 
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     if (darkness > 0) {
-      u = use(starsProgram);
+      // Dust can absorb background light, while foreground stars, planets
+      // and the lunar disc remain in front of it. No label state is involved.
+      u = use(deepProgram);
+      gl.uniformMatrix3fv(u.sky,false,sky.stars);
+      gl.uniform1f(u.focal,focal);
+      gl.uniform1f(u.gain,settings.exposure*darkness*(1-.66*moonlight));
+      gl.uniform1f(u.visibility,darkness*(1-.66*moonlight));
+      gl.uniform1f(u.chroma,settings.chroma);
+      gl.bindTexture(gl.TEXTURE_2D,nebulaMap);
+      gl.uniform1i(u.fields,0);
+      drawDeepSky();
+
+      gl.blendFunc(gl.ONE, gl.ONE);
+      u = usePointSource(starsProgram);
       gl.uniformMatrix3fv(u.sky, false, sky.stars);
-      gl.uniform4f(u.viewport, x,y,width,height);
       gl.uniform1f(u.time, seconds);
       gl.uniform1f(u.twinkle, settings.twinkle);
-      gl.uniform1f(u.chroma, settings.chroma);
       gl.uniform1f(u.gain, settings.stars * Math.sqrt(settings.exposure) * darkness * (1-.32*moonlight));
-      gl.uniform1f(u.sharpness, settings.sharpness ?? defaultSharpness);
       gl.uniform1f(u.limit, settings.naked ? 7.45 : 9);
       gl.uniform1f(u.denoise, settings.denoise ?? 1);
+      gl.uniform1i(u.members,0);
       drawStars(settings.naked ? brightCount : undefined);
+      if (!settings.naked) {
+        gl.uniform1i(u.members,1);
+        gl.uniform1f(u.twinkle,0);
+        drawMembers();
+      }
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      drawPlanets(usePointSource,sky,focal,settings);
     }
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     if (sun.up || moon.up) {
       u = use(discProgram);
       gl.bindVertexArray(null);
@@ -393,16 +443,19 @@ export async function createRenderer(canvas) {
       }
     }
     if (settings.constellations) {
-      drawConstellations(use, sky.stars, viewport, projection, settings.flatHorizon);
+      drawOverlay(use, sky, viewport, projection, view, seconds, settings, zoom);
     }
     gl.blendFunc(gl.ONE, gl.ONE);
-    drawMeteors(use, seconds, settings, view, sky, height*projection[5]*.5);
+    drawMeteors(use, seconds, settings, view, sky, focal);
+    // The quick altitude bound assumes an axis-aligned projection. For
+    // rotated eye frusta let the GPU clip the terrain instead.
+    const oblique = projection[3] || projection[7] || projection[1] || projection[4];
     const up = view[4], right = view[3], back = view[5];
     const minY = -back + (right*projection[8]-Math.abs(right))/projection[0]
                        + (up*projection[9]-Math.abs(up))/projection[5];
     const maxRay = Math.hypot(1,(1+Math.abs(projection[8]))/projection[0],
       (1+Math.abs(projection[9]))/projection[5]);
-    if (minY < .3*maxRay) {
+    if (oblique || minY < .3*maxRay) {
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       u = use(horizonProgram);
       lighting(u);
@@ -418,7 +471,7 @@ export async function createRenderer(canvas) {
     lighting(u);
     gl.uniform1f(u.time, seconds);
     gl.uniform3fv(u.eye, eye);
-    if (minY < .01*maxRay) drawGround();
+    if (oblique || minY < .01*maxRay) drawGround();
     for (const range of visibleRanges(groups, view, projection, eye)) drawGrass(range.count, range.first);
     if (settings.fireflies && darkness > 0) {
       // Keep depth testing against the meadow, but let overlapping glows add.
@@ -429,7 +482,7 @@ export async function createRenderer(canvas) {
       gl.uniform1f(u.time, seconds);
       gl.uniform3fv(u.eye, eye);
       gl.uniform1f(u.exposure, settings.exposure*darkness);
-      gl.uniform1f(u.focal, height*projection[5]*.5);
+      gl.uniform1f(u.focal, focal);
       drawFireflies();
       gl.disable(gl.BLEND);
       gl.depthMask(true);

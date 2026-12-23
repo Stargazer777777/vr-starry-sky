@@ -93,6 +93,8 @@ h2 { font-size: 20px; font-weight: 500; letter-spacing: 2px; }
 .rows { display: grid; gap: 12px; margin: 18px 0; }
 label { font-size: 14px; letter-spacing: .05em; }
 .range, .select, .switch { display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.overlay-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 12px; }
+.overlay-row select { min-width: 92px; }
 output { font: 14px Arial,sans-serif; font-variant-numeric: tabular-nums; color: var(--accent); }
 input { margin: 0; accent-color: var(--accent); }
 input[type=range] { width: 100%; grid-column: 1 / -1; margin-top: 4px; }

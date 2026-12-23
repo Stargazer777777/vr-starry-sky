@@ -1,5 +1,6 @@
 import {createRenderer, defaultSharpness} from './renderer.js';
-import {DEG, clamp, heightForPosture, perspective, viewRotation} from './sky.js';
+import {DEG, clamp, heightForPosture, perspective, planetNames, rotate, viewRotation} from './sky.js';
+import {pickMarker} from './overlays.js';
 import {Observation, bearing, coordinates, createLocator, readSite} from './observation.js';
 import {enterVR} from './xr.js';
 import {defaultQuality, previewRatio} from './resolution.js';
@@ -9,16 +10,18 @@ const id = name => document.getElementById(name);
 const canvas = id('world');
 const defaults = {
   exposure: 1, galaxy: 1, stars: 1, sharpness: defaultSharpness, chroma: 1, twinkle: 1,
-  posture: 'seated', quality: defaultQuality, naked: false, constellations: false, meteors: false,
+  posture: 'seated', quality: defaultQuality, naked: false, meteors: false,
+  constellations: false, overlayMode: 'constellations', // Keep the original saved A switch.
   fireflies: true, flatHorizon: false, denoise: 1, sound: true,
 };
 const settings = {...defaults};
 const storageKey = 'starry-sky.1';
 const inputs = [...document.querySelectorAll('#panel input[type=range]:not(#time), #panel input[type=checkbox], #panel select')];
 const checkboxes = inputs.filter(input => input.type === 'checkbox');
+const overlayMode = id('overlayMode');
 const pointing = new Map();
 let renderer, immersive = false, running = false, stopSound, toastTimer;
-let yaw, pitch, fov, lastYaw, touchDistance = 0, tap = null;
+let yaw, pitch, fov, lastYaw, tracked, touchDistance = 0, tap = null;
 let viewport, lastDraw = -100;
 
 function toast(message) {
@@ -83,6 +86,7 @@ function restoreTime() {
 }
 function lookAt(body, degrees) {
   if (!body.up) return;
+  tracked = null;
   yaw = (body.azimuth-180)*DEG;
   pitch = body.altitude*DEG;
   fov = degrees*DEG;
@@ -111,7 +115,10 @@ for (const input of [latitude,longitude]) {
   input.onchange = () => locator.manual(latitude.valueAsNumber,longitude.valueAsNumber);
   input.onkeydown = e => { if (e.key === 'Enter') input.blur(); };
 }
-id('panel').addEventListener('close',() => syncLocation(true));
+id('panel').addEventListener('close',() => {
+  syncLocation(true);
+  if (settings.constellations && settings.overlayMode === 'planets') toast(overlayHint());
+});
 syncLocation(true);
 locator.locate();
 
@@ -139,6 +146,7 @@ function readControls() {
     input.parentElement.querySelector('output').textContent = format();
   }
   for (const input of checkboxes) settings[input.id] = input.checked;
+  settings.overlayMode = overlayMode.value;
   settings.posture = id('posture').value;
   if (settings.quality !== id('quality').value) {
     settings.quality = id('quality').value;
@@ -160,13 +168,28 @@ function toggleCheckbox(key) {
   saveSettings();
 }
 
+function cycleOverlay(step) {
+  const count = overlayMode.length;
+  overlayMode.selectedIndex = (overlayMode.selectedIndex + step % count + count) % count;
+  settings.overlayMode = overlayMode.value;
+  saveSettings();
+}
+
+function overlayHint() {
+  const mode = overlayMode.selectedOptions[0].text;
+  if (!settings.constellations) return mode + ' · 按 A 显示';
+  if (settings.overlayMode !== 'planets') return mode + '叠加';
+  const highest = observation.sky.planets.reduce((a,b) => a.altitude > b.altitude ? a : b);
+  return highest.up ? '行星 · ' + planetNames[highest.id] + '  ' + bearing(highest) : '行星 · 当前都在地平线下';
+}
+
 function applyControls(values) {
   const state = {...defaults, ...values};
   for (const {input,key,unit} of ranges) {
     input.value = (Number.isFinite(state[key]) ? state[key] : defaults[key]) * unit;
   }
   for (const input of checkboxes) input.checked = state[input.id] === true;
-  for (const key of ['posture','quality']) {
+  for (const key of ['posture','quality','overlayMode']) {
     id(key).value = state[key];
     if (!id(key).value) id(key).value = defaults[key];
   }
@@ -221,6 +244,7 @@ function compass() {
 }
 
 function home() {
+  tracked = null;
   const portrait = innerWidth/innerHeight < .95;
   yaw = -9 * DEG;
   pitch = (portrait ? 27 : 18.5) * DEG;
@@ -250,6 +274,19 @@ function preview(now) {
   const eye = [0,heightForPosture(settings.posture),0];
   observation.tick();
   if (lastMinute !== Math.floor(observation.utc/60000)) syncObservation();
+  // Sidereal drift is noticeable within seconds at planetary magnification.
+  // Follow the selected direction until the user pans or resets the view.
+  if (tracked) {
+    const sky = observation.sky;
+    const target = tracked.radius ? sky.planets.find(p=>p.id===tracked.id) : tracked;
+    const [x,y,z] = rotate(sky.stars,...target.anchor);
+    if (y <= 0) tracked = null;
+    else {
+      yaw = Math.atan2(x,-z);
+      pitch = Math.atan2(y,Math.hypot(x,z));
+      compass();
+    }
+  }
   renderer.draw({view:viewRotation(yaw,pitch), projection, eye, viewport}, now/1000, settings, observation.sky);
 }
 
@@ -258,8 +295,9 @@ function startPreview() {
   if (!running && renderer) { running = true; window.requestAnimationFrame(preview); }
 }
 
-function zoom(factor) { fov = clamp(fov*factor, 2*DEG, 102*DEG); }
+function zoom(factor) { fov = clamp(fov*factor, .08*DEG, 102*DEG); }
 function turn(dx,dy) {
+  tracked = null;
   yaw = (yaw + dx) % (2*Math.PI);
   pitch = clamp(pitch + dy, -Math.PI/2, Math.PI/2);
   compass();
@@ -291,7 +329,19 @@ canvas.onpointermove = e => {
   }
 };
 canvas.onpointerup = e => {
-  if (pointing.has(e.pointerId) && tap && document.body.classList.contains('clean')) clean(false);
+  if (pointing.has(e.pointerId) && tap) {
+    if (document.body.classList.contains('clean')) clean(false);
+    else if (settings.constellations) {
+      const focal = innerHeight/(2*Math.tan(fov/2));
+      const object = pickMarker(settings.overlayMode,observation.sky,viewRotation(yaw,pitch),focal,
+        e.clientX-innerWidth/2,e.clientY-innerHeight/2);
+      if (object) {
+        tracked = object;
+        const degrees = object.radius ? .08 : (object.major ?? 300)/60 * 2.5;
+        fov = Math.max(.08,degrees*Math.max(1,innerHeight/innerWidth))*DEG;
+      }
+    }
+  }
   pointing.delete(e.pointerId);
   tap = null;
 };
@@ -360,7 +410,8 @@ function toggleSound() {
 id('sound').onclick = toggleSound;
 
 const xrControls = {
-  observation, locator, ranges:[timeRange,...ranges], toggleDenoise, toggleSound, toggleCheckbox,
+  observation, locator, ranges:[timeRange,...ranges], toggleDenoise, toggleSound, toggleCheckbox, cycleOverlay, overlayHint,
+  overlayOptions:Array.from(overlayMode.options, option => [option.value,option.text]),
   qualityOptions:Array.from(id('quality').options, option => [option.value,option.text]),
   commit: () => applyControls(settings),
   restore: restoreDefaults,
@@ -376,7 +427,19 @@ window.addEventListener('keydown', e => {
     case 'arrowdown': turn(0,-step); break;
     case '=': case '+': zoom(.9); break;
     case '-': zoom(1.1); break;
-    case 'a': if (!e.repeat) toggleCheckbox('constellations'); break;
+    case 'a':
+      if (!e.repeat) {
+        toggleCheckbox('constellations');
+        if (settings.constellations && settings.overlayMode === 'planets') toast(overlayHint());
+        else id('toast').classList.remove('show');
+      }
+      break;
+    case '[': case ']':
+      if (!e.repeat) {
+        cycleOverlay(e.key === ']' ? 1 : -1);
+        toast(overlayHint());
+      }
+      break;
     case 'h': clean(!document.body.classList.contains('clean')); break;
     case 'escape': clean(false); break;
     case 'f': id('fullscreen').click(); break;
@@ -436,7 +499,7 @@ canvas.addEventListener('webglcontextrestored', () => location.reload());
 
 async function cacheForOffline() {
   // A previous worker can satisfy serviceWorker.ready during an upgrade.
-  const script = new URL('../sw.js?v=2.1.0',import.meta.url);
+  const script = new URL('../sw.js?v=2.4.3',import.meta.url);
   const registration = await navigator.serviceWorker.register(script, {updateViaCache:'none'});
   const worker = registration.installing || registration.waiting || registration.active;
   if (!worker || worker.scriptURL !== script.href) throw Error('离线版本尚未更新');
@@ -450,8 +513,9 @@ async function cacheForOffline() {
     worker.addEventListener('statechange',changed);
     changed();
   });
-  for (const file of ['../data/milkyway-16k.png','../data/constellations.js','./xr-panel.js','./resolution.js','./meteors.js',
-    './observation.js','../vendor/astronomy.js','../vendor/tz.js','../data/lroc_color_2k.jpg']) {
+  for (const file of ['../data/milkyway-16k.png','../data/constellations.js','../data/deep-sky.js','./xr-panel.js','./resolution.js','./meteors.js',
+    './observation.js','./overlays.js','./celestial.js','../data/nebulae.webp',
+    '../vendor/astronomy.js','../vendor/tz.js','../data/lroc_color_2k.jpg']) {
     if (!await caches.match(new URL(file,import.meta.url))) throw Error('离线资源尚未载入');
   }
 }

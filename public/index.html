@@ -28,7 +28,7 @@
     <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
     <symbol id="reset" viewBox="0 0 24 24"><path d="M3.5 4v6h6M4 10a8.3 8.3 0 1 1 2 8"/></symbol>
   </svg>
-  <canvas id="world" aria-label="天空全景。拖动环视，滚轮缩放。也可使用方向键和加减键。按 A 切换星座，按 T 回到现在。" tabindex="0"></canvas>
+  <canvas id="world" aria-label="天空全景。拖动环视，滚轮缩放。也可使用方向键和加减键。按 A 开关叠加，左右方括号切换类别，按 T 回到现在。" tabindex="0"></canvas>
   <div id="loading" role="status"><img src="./mark.svg" alt="">正在载入星空</div>
   <main class="hud">
     <header>
@@ -95,7 +95,16 @@
       <div class="range"><label for="chroma">星色浓度</label><output for="chroma"></output><input id="chroma" type="range" min="0" max="155"></div>
       <div class="range"><label for="twinkle">闪烁强度</label><output for="twinkle"></output><input id="twinkle" type="range" min="0" max="185"></div>
       <label class="switch">仅显示肉眼可见的亮星<input id="naked" type="checkbox"></label>
-      <label class="switch">星座连线和名称（A）<input id="constellations" type="checkbox"></label>
+      <div class="overlay-row">
+        <label for="constellations">叠加显示（A）</label>
+        <select id="overlayMode" aria-label="叠加类别">
+          <option value="constellations">星座</option>
+          <option value="nebulae">星云</option>
+          <option value="clusters">星团</option>
+          <option value="planets">行星</option>
+        </select>
+        <input id="constellations" type="checkbox">
+      </div>
       <label class="switch">流星雨<input id="meteors" type="checkbox"></label>
       <label class="switch">萤火虫<input id="fireflies" type="checkbox" checked></label>
       <div class="subhead">视角与画质 <span id="map-detail"></span></div>
@@ -103,8 +112,10 @@
       <label class="select">渲染分辨率<select id="quality" aria-describedby="qualityHint"><option value="8k">8K</option><option value="4k" selected>4K</option><option value="2k">2K</option></select></label>
       <p id="qualityHint">默认 4K。VR 按双眼合计宽度计算，实际单眼尺寸见头显面板。网页预览最高按屏幕分辨率绘制。</p>
       <p id="xr-details"></p>
-      <p>按右手柄 A 键切换星座，B 键开关设置。用扳机点选或拖动，也可捏合打开和操作面板。</p>
-      <p>关闭面板后，左右拨动左摇杆预览时间，按下左摇杆回到现在。右摇杆左右转动视角。若检测不到 B 键，可用扳机打开设置。</p>
+      <p>星云、星团和行星在夜空中直接可见。A 键开关标注，左、右抓握键或键盘 [ 和 ] 切换类别。网页上点定位环可放大并跟随目标，按 R 或点罗盘复位。</p>
+      <p>按右手柄 B 键开关设置。若检测不到 B 键，可用右扳机打开设置。面板内用任一扳机点选或拖动，也可捏合打开和操作面板。</p>
+      <p>关闭面板后，按住左扳机放大整个视野。左摇杆上推放大、下拉缩小，范围为 2× 到 64×。松开扳机恢复原视野。</p>
+      <p>普通视野下，左右拨动左摇杆预览时间，按下左摇杆回到现在。右摇杆左右转动视角。</p>
     </div>
     <div class="panel-bottom"><button id="resetAll"><svg><use href="#reset"/></svg>恢复默认</button><button id="about">关于星空</button></div>
   </dialog>
@@ -112,7 +123,8 @@
     <div class="heading"><h2 id="help-title">在头显上观星</h2><button class="close" aria-label="关闭"><svg><use href="#close"/></svg></button></div>
     <p id="reason"></p>
     <p>电脑和头显连接同一 Wi-Fi，运行项目里的 Start-Quest.cmd，在支持 WebXR 的头显浏览器打开它显示的 HTTPS 地址。也可以通过 USB 端口转发访问本机。</p>
-    <p>默认坐姿。切换坐姿和平躺只改变视线离地的高度。进入 VR 后，可以转头环视，也可以用右摇杆左右转向。按右手柄 A 键切换星座，B 键打开设置，用扳机点选或拖动。</p>
+    <p>默认坐姿。切换坐姿和平躺只改变视线离地的高度。进入 VR 后，可以转头环视，也可以用右摇杆左右转向。按右手柄 A 键开关叠加，左右抓握键循环切换星座、星云、星团和行星。按 B 键打开设置，用扳机点选或拖动。</p>
+    <p>关闭面板后，按住左扳机放大画面，上下拨动左摇杆调倍率。松开扳机后，左摇杆恢复调时。</p>
     <button id="preview" class="pill primary">先体验纯净模式</button>
   </dialog>
   <dialog id="info" aria-labelledby="info-title">
@@ -121,7 +133,8 @@
     <p>定位由浏览器提供。应用在本机计算天体位置和时区，仅保存手动输入的坐标。定位不可用时优先使用上次手动位置，否则使用示例位置和设备时间。时区边界附近可能有偏差。</p>
     <p>天文计算使用 <a href="https://github.com/cosinekitty/astronomy" target="_blank" rel="noopener">Astronomy Engine</a>，月面来自 <a href="https://science.nasa.gov/svs/cgi-moon-kit/" target="_blank" rel="noopener">NASA SVS 的 CGI Moon Kit</a>。</p>
     <p>星位与星色来自 <a href="https://github.com/astronexus/HYG-Database/tree/main/hyg" target="_blank" rel="noopener">David Nash 的 HYG 4.1 星表</a>。筛选至 9 等，转换为二进制，按 <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a> 共享。为便于辨识，增强了暗星和色彩。</p>
-    <p>按 A 键显示或隐藏星座连线和中文名称。连线根据 Marc van der Sluys 的 <a href="https://github.com/MarcvdSluys/ConstellationLines" target="_blank" rel="noopener">ConstellationLines</a>（<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>）与 HYG 星表匹配。</p>
+    <p>星座连线根据 Marc van der Sluys 的 <a href="https://github.com/MarcvdSluys/ConstellationLines" target="_blank" rel="noopener">ConstellationLines</a>（<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>）与 HYG 星表匹配。</p>
+    <p>星云和星团的位置、大小和亮度数据选自 Mattia Verga 的 <a href="https://github.com/mattiaverga/OpenNGC" target="_blank" rel="noopener">OpenNGC</a>，添加中文名称后按 <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a> 共享。星云形态、星团中未收录的暗星和行星表面由程序模拟。行星位置和受光面随观测地点和时间变化。定位环大小仅便于辨认。</p>
     <p>银河使用 <a href="https://science.nasa.gov/svs/deep-star-maps-2020/" target="_blank" rel="noopener">NASA SVS · Deep Star Maps 2020</a> 的银河背景数据，作者 Ernie Wright，含 ESA / Gaia / DPAC 数据。已做采样与亮度映射。</p>
     <p>银河中央区域使用 16K 亮度数据，按纹理上限适配。背景降噪调至 100% 可最大限度减少颗粒。渲染倍率由头显浏览器决定，退出 VR 后可在设置中查看实际单眼视口。</p>
     <p>点击罗盘复位视角，按 H 隐藏界面，单击画面恢复。按 F 切换全屏。</p>

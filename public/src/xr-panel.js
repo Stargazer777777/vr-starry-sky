@@ -4,14 +4,47 @@ import {bearing, coordinates, validSite} from './observation.js';
 const width = 1200, height = 832, pixelsPerMeter = 800;
 
 // Touch Plus reuses buttons 4 and 5 for X/Y on the left and A/B on the right.
-function rightButton(sources = [], index) {
+function controllerButton(sources = [], hand, index) {
   for (const source of sources) {
-    if (source.handedness !== 'right' || source.hand) continue;
+    if (source.handedness !== hand || source.hand) continue;
     const button = source.gamepad?.buttons?.[index];
     if (button) return button;
   }
 }
-const isDown = button => !!button?.pressed || button?.value >= .5;
+export const isDown = button => !!button?.pressed || button?.value >= .5;
+const isLeftController = source => source?.handedness === 'left' && !source.hand;
+
+// Some runtimes report both a squeeze event and xr-standard button 1.
+// Latch their union per hand, including short taps between rendered frames.
+export function gripSteps(session) {
+  const left = {step:-1}, right = {step:1};
+  let steps = 0;
+  function change(grip,key,down) {
+    if (down && !grip.event && !grip.button && session.visibilityState === 'visible') steps += grip.step;
+    grip[key] = down;
+  }
+  function squeeze({type,inputSource}) {
+    if (inputSource.hand) return;
+    const hand = inputSource.handedness;
+    if (hand === 'left' || hand === 'right') change(hand === 'left' ? left : right,'event',type === 'squeezestart');
+  }
+  session.addEventListener('squeezestart',squeeze);
+  session.addEventListener('squeezeend',squeeze);
+  session.addEventListener('inputsourceschange', e => {
+    for (const source of e.removed || []) {
+      if (!source.hand && source.handedness === 'left') left.event = left.button = false;
+      if (!source.hand && source.handedness === 'right') right.event = right.button = false;
+    }
+  });
+  session.addEventListener('visibilitychange', () => { steps = 0; });
+  return () => {
+    change(left,'button',isDown(controllerButton(session.inputSources,'left',1)));
+    change(right,'button',isDown(controllerButton(session.inputSources,'right',1)));
+    const delta = steps;
+    steps = 0;
+    return delta;
+  };
+}
 
 // Freeze the viewer's orientation at open time, including roll for a reclining
 // viewer. Both the eye projections and ray tests use this same rigid transform.
@@ -144,17 +177,18 @@ function paint(ctx, settings, controls, actions, hover, status, editor) {
   }
   toggle('meteors','流星雨',272,settings.meteors,() => controls.toggleCheckbox('meteors'),628,276);
   toggle('naked','仅看亮星',272,settings.naked,() => controls.toggleCheckbox('naked'),904,260);
-  toggle('constellations','星座叠加',340,settings.constellations,() => controls.toggleCheckbox('constellations'),628,276);
+  const mode = controls.overlayOptions.find(([value]) => value === settings.overlayMode)[1];
+  toggle('constellations',mode+'叠加',340,settings.constellations,() => controls.toggleCheckbox('constellations'),628,276);
   toggle('sound','自然声',340,settings.sound,actions.sound,904,260);
   toggle('flatHorizon','隐藏远山',408,settings.flatHorizon,() => controls.toggleCheckbox('flatHorizon'),628,276);
   toggle('fireflies','萤火虫',408,settings.fireflies,() => controls.toggleCheckbox('fireflies'),904,260);
 
-  function choices(key,title,y,options) {
-    text(ctx,title,650,y,30);
-    const w = 500/options.length;
+  function choices(key,title,y,options,start=645,width=500) {
+    if (title) text(ctx,title,start+5,y,30);
+    const w = width/options.length;
     options.forEach(([value,label],i) => {
-      const x = 645+i*w;
-      const hot = region(value,x,y+29,w,76,() => actions.choose(key,value));
+      const x = start+i*w;
+      const hot = region(key+value,x,y+29,w,76,() => actions.choose(key,value));
       const selected = settings[key] === value;
       box(ctx,x+5,y+32,w-10,70,17,selected ? '#254664' : '#ffffff0b',hot ? ink : selected ? accent : '#435873');
       text(ctx,label,x+w/2,y+68,28,selected ? accent : ink,'center');
@@ -165,21 +199,23 @@ function paint(ctx, settings, controls, actions, hover, status, editor) {
   text(ctx,status,1140,600,23,muted,'right');
   button('defaults','恢复默认',48,198,controls.restore);
   button('reset','重置高度',264,198,actions.reset);
-  text(ctx,'左摇杆调时间，按下回到现在',697,781,25,muted,'center');
+  choices('overlayMode','',712,controls.overlayOptions,476,442);
   button('back','返回星空',932,220,actions.close,true);
   return targets;
 }
 
 export function createXRPanel(gl,session,space,settings,controls,reset) {
   const {observation,locator} = controls;
+  const readGrips = gripSteps(session);
   const surface = createPanelSurface(gl);
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d');
   const pointers = new Float32Array(4).fill(-40);
   let open = false, placement, viewer, hintUntil, aPressed = false, bPressed = false;
+  let leftSelect;
   let dirty = true, targets = [], hover = [], drag, warning = '', detail = '';
   let editor, lastLabel, lastSite, lastMessage;
-  let lastLive = observation.live, lastUtc = observation.utc, timeHint = '', lastHint = 0;
+  let lastLive = observation.live, lastUtc = observation.utc, timeHint = '', modeHint = '', lastHint = 0;
   document.fonts.load('30px StarText','观星设置').then(() => { dirty = true; }).catch(()=>{});
 
   function finishDrag() {
@@ -192,7 +228,7 @@ export function createXRPanel(gl,session,space,settings,controls,reset) {
     placement = open && viewer ? placePanel(viewer) : null;
     dirty = true;
     hintUntil = 0;
-    timeHint = '';
+    timeHint = modeHint = '';
     editor = null;
     targets = [];
     warning = '';
@@ -260,7 +296,12 @@ export function createXRPanel(gl,session,space,settings,controls,reset) {
     return p && targets.find(t => p.x>=t.x && p.x<t.x+t.w && p.y>=t.y && p.y<t.y+t.h);
   }
   session.addEventListener('selectstart', e => {
-    if (!open || drag || session.visibilityState !== 'visible') return;
+    if (session.visibilityState !== 'visible') return;
+    if (!open) {
+      if (isLeftController(e.inputSource)) leftSelect = e.inputSource;
+      return;
+    }
+    if (drag) return;
     const p = point(e.frame,e.inputSource);
     const target = targetAt(p);
     if (target?.slide) {
@@ -270,8 +311,10 @@ export function createXRPanel(gl,session,space,settings,controls,reset) {
   });
   session.addEventListener('select', e => {
     if (session.visibilityState !== 'visible' || drag) return;
-    // Either trigger can recenter when the right controller exposes B.
-    const selectOpens = e.inputSource?.hand || !rightButton(session.inputSources,5);
+    // A press begun on the sky belongs to zoom through release,
+    // even if B opened the panel in the meantime.
+    if (isLeftController(e.inputSource) && (!open || leftSelect === e.inputSource)) return;
+    const selectOpens = e.inputSource?.hand || !controllerButton(session.inputSources,'right',5);
     if (!open) {
       if (selectOpens) toggle();
       else reset();
@@ -291,19 +334,25 @@ export function createXRPanel(gl,session,space,settings,controls,reset) {
     dirty = true;
   });
   session.addEventListener('selectend', e => {
+    if (leftSelect === e.inputSource) leftSelect = null;
     if (drag?.source === e.inputSource) finishDrag();
   });
-  session.addEventListener('inputsourceschange', () => { finishDrag(); dirty = true; });
-  session.addEventListener('visibilitychange', finishDrag);
+  session.addEventListener('inputsourceschange', e => {
+    if (e.removed?.includes(leftSelect)) leftSelect = null;
+    finishDrag();
+    dirty = true;
+  });
+  session.addEventListener('visibilitychange', () => { leftSelect = null; finishDrag(); });
   space.addEventListener('reset', () => { finishDrag(); placement = null; });
 
   function update(now,frame,pose,resolution) {
     viewer = pose.transform.matrix;
     const sources = session.inputSources || [];
-    const a = rightButton(sources,4), b = rightButton(sources,5);
+    const a = controllerButton(sources,'right',4), b = controllerButton(sources,'right',5);
     const aDown = isDown(a), bDown = isDown(b);
     const visible = session.visibilityState === 'visible';
-    if (visible && aDown && !aPressed) {
+    const toggled = visible && aDown && !aPressed;
+    if (toggled) {
       controls.toggleCheckbox('constellations');
       hintUntil = 0;
       dirty = true;
@@ -311,13 +360,25 @@ export function createXRPanel(gl,session,space,settings,controls,reset) {
     if (visible && bDown && !bPressed) toggle();
     aPressed = aDown;
     bPressed = bDown;
+    const step = readGrips();
     if (!visible || !viewer) return false;
+    if (step) {
+      controls.cycleOverlay(step);
+      dirty = true;
+    }
+    if (!open && (step || (toggled && settings.constellations && settings.overlayMode === 'planets'))) {
+      modeHint = controls.overlayHint();
+      timeHint = '';
+      placement = placePanel(viewer,.46);
+      hintUntil = now + 1600;
+    }
     const timeChanged = lastLive !== observation.live || (!observation.live && observation.utc !== lastUtc);
     lastLive = observation.live;
     lastUtc = observation.utc;
     if (!open) {
       if (hintUntil == null) hintUntil = now + 4500;
       if (timeChanged) {
+        modeHint = '';
         if (!timeHint || now >= hintUntil) placement = placePanel(viewer,.46);
         hintUntil = now + 1800;
         if (!timeHint || now-lastHint > 90 || observation.live) {
@@ -332,25 +393,28 @@ export function createXRPanel(gl,session,space,settings,controls,reset) {
       if (now >= hintUntil) return false;
       if (!placement) placement = placePanel(viewer,.46);
       if (dirty) {
+        const showZoomHint = !timeHint && !modeHint && controllerButton(sources,'left',0);
+        pointers.fill(-40);
         canvas.width = 674;
-        canvas.height = 86;
-        box(ctx,2,2,670,82,41,'#0b1729e8','#7890aa');
-        if (timeHint) {
-          text(ctx,timeHint,337,44,32,accent,'center');
+        canvas.height = showZoomHint ? 144 : 86;
+        box(ctx,2,2,670,canvas.height-4,41,'#0b1729e8','#7890aa');
+        if (timeHint || modeHint) {
+          text(ctx,timeHint || modeHint,337,44,32,accent,'center');
         } else if (a && b) {
-          text(ctx,'右手柄',46,44,30,muted);
-          for (const [key,caption,x] of [['A','切换星座',192],['B','观星设置',437]]) {
+          for (const [key,caption,x] of [['A','开关叠加',60],['B','设置',530]]) {
             box(ctx,x-29,14,58,58,29,'#263c55','#94b3ce');
             text(ctx,key,x,45,35,ink,'center');
-            text(ctx,caption,x+46,44,31);
+            text(ctx,caption,x+42,44,30);
           }
+          text(ctx,'左右抓握切换类别',360,44,28,muted,'center');
         } else if (b) {
           box(ctx,101,14,58,58,29,'#263c55','#94b3ce');
           text(ctx,'B',130,45,35,ink,'center');
           text(ctx,'按右手柄 B 键打开观星设置',180,44,31);
         } else {
-          text(ctx,'按扳机或捏合，打开观星设置',337,44,31,ink,'center');
+          text(ctx,'按右扳机或捏合，打开观星设置',337,44,31,ink,'center');
         }
+        if (showZoomHint) text(ctx,'按住左扳机放大  ·  上下拨动左摇杆调倍率',337,106,28,accent,'center');
         surface.update(canvas);
         dirty = false;
       }
@@ -390,6 +454,7 @@ export function createXRPanel(gl,session,space,settings,controls,reset) {
   }
   return {
     get open() { return open; },
+    get leftSelect() { return leftSelect; },
     update,
     qualityFailed() { warning = '已使用 ' + settings.quality.toUpperCase(); controls.commit(); dirty = true; },
     draw(view) { surface.draw(view,placement,pixelsPerMeter,pointers); },

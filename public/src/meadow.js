@@ -196,8 +196,11 @@ export function visibleRanges(groups, view, projection, eye) {
   const planes = [];
   for (const axis of [0,1]) {
     for (const sign of [1,-1]) {
-      const s = sign * projection[axis*5], t = sign * projection[8+axis] - 1;
-      planes.push([0,3,6].map(i => s*view[i+axis]+t*view[i+2]));
+      // Clip W ± X or Y, including rotation of a canted display during zoom.
+      const x = projection[3] + sign * projection[axis];
+      const y = projection[7] + sign * projection[4+axis];
+      const z = projection[11] + sign * projection[8+axis];
+      planes.push([0,3,6].map(i => x*view[i]+y*view[i+1]+z*view[i+2]));
     }
   }
   const ranges = [];

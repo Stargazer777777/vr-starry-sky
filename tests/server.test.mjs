@@ -12,6 +12,8 @@ test('HTTP serves assets with correct MIME types and excludes project files', as
   const url = 'http://127.0.0.1:'+server.address().port;
   for (const [path,mime] of [['/','text/html'],['/src/app.js','text/javascript'],
     ['/data/constellations.js','text/javascript'],['/src/meteors.js','text/javascript'],
+    ['/data/deep-sky.js','text/javascript'],['/src/overlays.js','text/javascript'],
+    ['/data/nebulae.webp','image/webp'],['/src/celestial.js','text/javascript'],
     ['/data/lroc_color_2k.jpg','image/jpeg'],['/vendor/astronomy.js','text/javascript'],
     ['/data/galaxy-8k.webp','image/webp'],['/data/milkyway-16k.png','image/png'],
     ['/data/hyg.bin','application/octet-stream']]) {

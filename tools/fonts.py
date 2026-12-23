@@ -5,7 +5,7 @@ from fontTools import subset
 from fontTools.varLib.instancer import instantiateVariableFont
 
 public = Path("public")
-source = [public / "index.html", public / "data/constellations.js", *public.glob("src/*.js")]
+source = [public / "index.html", *public.glob("data/*.js"), *public.glob("src/*.js")]
 all_text = "".join(p.read_text(encoding="utf8") for p in source)
 notice = []
 for name, content, weight, key in [

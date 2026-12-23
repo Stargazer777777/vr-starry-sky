@@ -56,6 +56,9 @@ try {
     assert.ok(await fireflies.isChecked());
     assert.equal(await page.locator('#sharpness').inputValue(),'100');
     const overlay = page.locator('#constellations');
+    const overlayMode = page.locator('#overlayMode');
+    assert.deepEqual(await overlayMode.locator('option').allTextContents(),['星座','星云','星团','行星']);
+    assert.equal(await overlayMode.inputValue(),'constellations');
     const meteors = page.getByRole('checkbox',{name:'流星雨'});
     assert.equal(await meteors.isChecked(),false);
     assert.equal(await overlay.isChecked(),false);
@@ -71,6 +74,8 @@ try {
     await page.locator('#sharpness').fill('0');
     await page.locator('#twinkle').fill('0');
     await page.locator('#naked').check();
+    await overlayMode.selectOption('clusters');
+    assert.equal(await overlay.isChecked(),false);
     await overlay.check();
     await meteors.check();
     await fireflies.uncheck();
@@ -108,6 +113,7 @@ try {
     assert.equal(await page.locator('#denoise').inputValue(),'38');
     assert.ok(await page.locator('#naked').isChecked());
     assert.ok(await overlay.isChecked());
+    assert.equal(await overlayMode.inputValue(),'clusters');
     assert.ok(await meteors.isChecked());
     assert.equal(await fireflies.isChecked(),false);
     assert.equal(await posture.inputValue(),'lying');
@@ -119,6 +125,7 @@ try {
     assert.equal(await posture.inputValue(),'seated');
     assert.ok(await fireflies.isChecked());
     assert.equal(await overlay.isChecked(),false);
+    assert.equal(await overlayMode.inputValue(),'constellations');
     assert.equal(await meteors.isChecked(),false);
     assert.equal(await page.locator('#sharpness').inputValue(),'100');
     assert.equal(await sound.getAttribute('aria-pressed'),'true');
@@ -164,6 +171,32 @@ try {
     await page.waitForTimeout(2600);
     await shot('midnight');
     await page.keyboard.press('h');
+    // In this preview Jupiter sits at (564,252). Pick the reticle, hide
+    // the chart, then move time far enough for an untracked disc to exit.
+    await page.click('#settings');
+    await page.locator('#date').fill('2020-07-20');
+    await page.locator('#time').fill('1320');
+    await overlayMode.selectOption('planets');
+    await overlay.check();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('r');
+    await page.mouse.click(564,252);
+    await page.keyboard.press('a');
+    assert.equal(await overlay.isChecked(),false);
+    const discCentered = () => page.waitForFunction(() => {
+      const canvas = document.querySelector('#world'), gl = canvas.getContext('webgl2');
+      const pixels = new Uint8Array(80*80*4);
+      gl.readPixels(canvas.width/2-40,canvas.height/2-40,80,80,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+      let bright = 0;
+      for (let i=0;i<pixels.length;i+=4) if (pixels[i]>140) bright++;
+      return bright>5500;
+    },null,{timeout:6000});
+    await discCentered();
+    await page.click('#settings');
+    await page.locator('#time').fill('1380');
+    await page.keyboard.press('Escape');
+    await discCentered();
+    await shot('tracked-jupiter');
     await page.click('#settings');
     await page.click('#resetAll');
     await page.keyboard.press('Escape');
@@ -212,6 +245,23 @@ try {
     assert.ok(await overlay.isChecked());
     await shot('constellation-mobile');
     await page.keyboard.press('a');
+    await page.keyboard.press('[');
+    assert.equal(await overlayMode.inputValue(),'planets');
+    assert.equal(await overlay.isChecked(),false);
+    await page.keyboard.press('a');
+    assert.match(await page.locator('#toast').textContent(),/地平线下/);
+    await page.keyboard.down(']');
+    await page.keyboard.down(']');
+    await page.keyboard.up(']');
+    assert.equal(await overlayMode.inputValue(),'constellations');
+    await page.keyboard.press(']');
+    assert.equal(await overlayMode.inputValue(),'nebulae');
+    assert.ok(await overlay.isChecked());
+    await page.keyboard.press('a');
+    await page.reload();
+    await page.waitForSelector('.ready');
+    assert.equal(await overlayMode.inputValue(),'nebulae');
+    assert.equal(await overlay.isChecked(),false);
     console.log('Offline reload passed');
     await page.context().setOffline(false);
     for (const [width,height] of [[320,640],[667,375],[810,1080],[1024,768],[1920,1080]]) {
@@ -247,7 +297,8 @@ try {
           return decode.call(this,blob,opts);
         };
         if(!localStorage.getItem('starry-sky.1')) {
-          localStorage.setItem('starry-sky.1',JSON.stringify({quality:legacy,stars:1.1,posture:'lying',hour:23,sharpness:.8}));
+          localStorage.setItem('starry-sky.1',JSON.stringify({quality:legacy,stars:1.1,posture:'lying',hour:23,sharpness:.8,
+            constellations:true,overlayMode:limit===4096?'invalid':undefined}));
         }
       },{limit,failAt,legacy});
       let downloads = 0;
@@ -264,6 +315,8 @@ try {
       assert.equal(await mobile.locator('#posture').inputValue(),'seated');
       assert.ok(await mobile.locator('#fireflies').isChecked());
       assert.equal(await mobile.locator('#meteors').isChecked(),false);
+      assert.ok(await mobile.locator('#constellations').isChecked());
+      assert.equal(await mobile.locator('#overlayMode').inputValue(),'constellations');
       if(limit===4096) {
         await mobile.click('#settings');
         await mobile.selectOption('#quality','8k');

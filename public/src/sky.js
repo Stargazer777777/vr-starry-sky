@@ -1,4 +1,4 @@
-import {Body, Equator, KM_PER_AU, MakeTime, Observer, Rotation_EQJ_HOR, RotationAxis} from '../vendor/astronomy.js';
+import {Body, Equator, Illumination, KM_PER_AU, MakeTime, Observer, Rotation_EQJ_HOR, RotationAxis} from '../vendor/astronomy.js';
 
 // Column-major rotations. Local +X is west, +Y is up, -Z is south.
 export const DEG = Math.PI / 180;
@@ -6,6 +6,20 @@ export const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 // Eye level above the meadow in metres, relative to the initial head position.
 export const eyeHeight = 0.85;
 export const heightForPosture = posture => posture === 'lying' ? .235 : eyeHeight;
+
+export const planetNames = {
+  Mercury:'水星', Venus:'金星', Mars:'火星', Jupiter:'木星',
+  Saturn:'土星', Uranus:'天王星', Neptune:'海王星',
+};
+
+// Equatorial radii (km) from https://ssd.jpl.nasa.gov/planets/phys_par.html
+// followed by display tints. Apparent brightness comes from Illumination.
+const planetAppearance = {
+  Mercury:[2440.53, [.94,.88,.81]], Venus:[6051.8, [1,.96,.82]],
+  Mars:[3396.19, [1,.53,.32]], Jupiter:[71492, [1,.88,.73]],
+  Saturn:[60268, [1,.84,.58]], Uranus:[25559, [.57,.92,1]],
+  Neptune:[24764, [.43,.67,1]],
+};
 
 export function multiply(a, b) {
   const result = new Float32Array(9);
@@ -38,7 +52,7 @@ export function equatorialToWorld(utc, latitude, longitude) {
   return horizonMatrix(new Date(utc), new Observer(latitude, longitude, 0));
 }
 
-function disc(body, radiusKm, time, observer, matrix) {
+function bodyPosition(body, time, observer, matrix, radiusKm = 0) {
   // Topocentric vectors retain lunar parallax even close to the horizon.
   const {vec,dist} = Equator(body, time, observer, false, true);
   const p = rotate(matrix,vec.x,vec.y,vec.z);
@@ -47,7 +61,20 @@ function disc(body, radiusKm, time, observer, matrix) {
   const altitude = Math.asin(direction[1])/DEG;
   const azimuth = (360 + Math.atan2(-direction[0],direction[2])/DEG)%360;
   const radius = Math.asin(radiusKm/(dist*KM_PER_AU));
-  return {direction, altitude, azimuth, radius, dist, up:altitude > 0};
+  const anchor = [vec.x/dist,vec.y/dist,vec.z/dist];
+  return {id:body, anchor, direction, altitude, azimuth, radius, dist, up:altitude > 0};
+}
+
+function planetPosition(id, time, observer, stars) {
+  const [radius,tint] = planetAppearance[id];
+  const planet = bodyPosition(Body[id],time,observer,stars,radius);
+  const {mag,hc} = Illumination(Body[id],time);
+  const {x,y,z} = RotationAxis(Body[id],time).north;
+  planet.pole = rotate(stars,x,y,z);
+  planet.light = rotate(stars,-hc.x,-hc.y,-hc.z);
+  planet.mag = mag;
+  planet.tint = tint;
+  return planet;
 }
 
 // Body-fixed axes of the lunar map. Rotate the ascending node in the lunar
@@ -75,8 +102,8 @@ export function skyAt(utc, latitude, longitude) {
   const time = MakeTime(new Date(utc));
   const observer = new Observer(latitude, longitude, 0);
   const stars = horizonMatrix(time,observer);
-  const sun = disc(Body.Sun,695700,time,observer,stars);
-  const moon = disc(Body.Moon,1737.4,time,observer,stars);
+  const sun = bodyPosition(Body.Sun,time,observer,stars,695700);
+  const moon = bodyPosition(Body.Moon,time,observer,stars,1737.4);
   const light = sun.direction.map((v,i) => v*sun.dist - moon.direction[i]*moon.dist);
   const length = Math.hypot(...light);
   moon.light = light.map(v => v/length);
@@ -85,7 +112,14 @@ export function skyAt(utc, latitude, longitude) {
   const daylight = smooth(-10,9,sun.altitude);
   const moonlight = smooth(0,25,moon.altitude)*moon.illumination**2*(1-daylight);
   const darkness = 1-smooth(-15,-1,sun.altitude);
-  return {stars, dust:multiply(stars,galacticToEquatorial), sun, moon, daylight, darkness, moonlight};
+  let planets;
+  return {
+    stars, dust:multiply(stars,galacticToEquatorial), sun, moon, daylight, darkness, moonlight,
+    // One ephemeris per snapshot for the sky, both eyes and optional labels.
+    get planets() {
+      return planets ??= Object.keys(planetNames).map(id => planetPosition(id,time,observer,stars));
+    },
+  };
 }
 
 export function viewRotation(yaw, pitch) {

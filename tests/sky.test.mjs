@@ -6,10 +6,13 @@ import {DEG, equatorialToWorld, galacticToEquatorial, makeDome, multiply, skyAt,
 import {Observation, validSite} from '../public/src/observation.js';
 import {makeMeadow, visibleRanges} from '../public/src/meadow.js';
 import {createMeteorShower} from '../public/src/meteors.js';
-import {adjustFromSticks, cameraForEye, turnAnchor} from '../public/src/xr.js';
+import {adjustFromSticks, cameraForEye, steadyZoomView, turnAnchor} from '../public/src/xr.js';
 import {defaultQuality, layerRequests, previewRatio} from '../public/src/resolution.js';
-import {panelPoint, placePanel} from '../public/src/xr-panel.js';
+import {gripSteps, panelPoint, placePanel} from '../public/src/xr-panel.js';
 import {constellations} from '../public/data/constellations.js';
+import {clusters, nebulae} from '../public/data/deep-sky.js';
+import {makeDeepSky, writePlanets} from '../public/src/celestial.js';
+import {pickMarker} from '../public/src/overlays.js';
 
 const raw = readFileSync(new URL('../public/data/hyg.bin',import.meta.url));
 const stars = readCatalog(raw.buffer.slice(raw.byteOffset, raw.byteOffset+raw.byteLength));
@@ -72,6 +75,123 @@ test('All 88 figures use distinct HYG segments with a nearby Chinese name', () =
     const index = findStar(ra,dec).byteOffset / (8*Float32Array.BYTES_PER_ELEMENT);
     assert.ok(constellations.find(c=>c.id===id).lines.flat().includes(index),id);
   }
+});
+
+test('Deep-sky targets have distinct labels and normalized J2000 directions', () => {
+  assert.equal(nebulae.length,36);
+  assert.equal(clusters.length,69);
+  const all = [...constellations,...nebulae,...clusters];
+  assert.equal(new Set(all.map(o=>o.id)).size,all.length);
+  for (const {anchor} of [...nebulae,...clusters]) close(Math.hypot(...anchor),1,1e-6);
+  for (const [group,id,name,ra,dec] of [
+    [nebulae,'M42','猎户座大星云',83.81867,-5.38967],
+    [nebulae,'M8','礁湖星云',270.92196,-24.38017],
+    [clusters,'M45','昴星团',56.86917,24.10528],
+    [clusters,'NGC5139','半人马座ω星团',201.69121,-47.47703],
+  ]) {
+    const target = group.find(o=>o.id===id);
+    assert.equal(target.name,name);
+    const [x,y,z] = target.anchor;
+    close((360+Math.atan2(y,x)/DEG)%360,ra,.001);
+    close(Math.asin(z)/DEG,dec,.001);
+  }
+  assert.ok(clusters.find(o=>o.id==='M13').globular);
+  assert.ok(!clusters.find(o=>o.id==='M45').globular);
+});
+
+test('Deep-sky geometry stays fixed, shares label anchors and uses catalogue diameters', () => {
+  const {patches,members} = makeDeepSky();
+  const objects = [...nebulae,...clusters];
+  assert.equal(patches.length,objects.length*8);
+  assert.ok(patches.every(Number.isFinite) && members.every(Number.isFinite));
+  assert.deepEqual(makeDeepSky().members,members);
+  for (const [i,o] of objects.entries()) {
+    const patch = patches.subarray(i*8,i*8+8);
+    assert.deepEqual(patch.slice(0,3),new Float32Array(o.anchor));
+    assert.equal(patch[7],i<nebulae.length ? i : o.globular ? -2 : -1);
+    if (o.major) close(2*Math.atan(patch[3])*60/DEG,o.major,.0001);
+  }
+  for (let i=0;i<members.length;i+=8) close(Math.hypot(...members.subarray(i,i+3)),1,1e-6);
+});
+
+test('Preview picks the closest marker and the planet stream excludes objects below the horizon', () => {
+  const sky = skyAt(Date.parse('2020-07-20T14:00Z'),32,120);
+  const view = viewRotation(-9*DEG,18.5*DEG), focal = 432/Math.tan(30.5*DEG);
+  assert.equal(pickMarker('planets',sky,view,focal,564-768,252-432).id,'Jupiter');
+  assert.equal(pickMarker('nebulae',sky,view,focal,838-768,232-432).id,'M8');
+  assert.equal(pickMarker('clusters',sky,view,focal,911-768,333-432).id,'M6');
+  assert.equal(pickMarker('nebulae',sky,view,focal,0,0),undefined);
+  const buffer = new Float32Array(7*15);
+  assert.equal(writePlanets(buffer,sky.planets),3);
+  assert.ok(buffer.every(Number.isFinite));
+  assert.equal(writePlanets(buffer,skyAt(Date.parse('2026-07-14T14:00Z'),32,120).planets),0);
+});
+
+// Astropy 7.1 get_body + AltAz at sea level, with no atmospheric refraction.
+test('Seven apparent planets follow the observation and share one set of directions per snapshot', () => {
+  const sky = skyAt(Date.parse('2026-11-13T21:00Z'),32,120);
+  assert.equal(sky.planets,sky.planets);
+  assert.equal(sky.planets.length,7);
+  for (const [id,az,alt] of [
+    ['Mercury',101.9149,-2.1600],['Venus',108.3155,8.8670],['Mars',128.7225,65.2583],
+    ['Jupiter',130.1518,63.9568],['Saturn',287.2678,-23.7633],
+    ['Uranus',276.5815,30.9127],['Neptune',290.3602,-30.0276],
+  ]) {
+    const body = sky.planets.find(p=>p.id===id);
+    assert.ok(body.radius>0 && body.radius<.02*DEG && Number.isFinite(body.mag));
+    close(Math.hypot(...body.pole),1,1e-6);
+    close(Math.hypot(...body.anchor),1,1e-7);
+    const [x,y,z] = rotate(sky.stars,...body.anchor);
+    close((360+Math.atan2(-x,z)/DEG)%360,az,.015);
+    close(Math.asin(y)/DEG,alt,.015);
+    assert.equal(body.up,alt>0);
+  }
+  const south = skyAt(Date.parse('2026-12-21T12:00Z'),-33.8688,151.2093);
+  const saturn = south.planets.find(p=>p.id==='Saturn');
+  close(saturn.azimuth,293.6225,.015);
+  close(saturn.altitude,29.4696,.015);
+  assert.ok(skyAt(Date.parse('2026-07-14T14:00Z'),32,120).planets.every(p=>!p.up));
+});
+
+test('Grip taps, holds and overlapping WebXR input reports produce one step per press', () => {
+  const session = new EventTarget();
+  const button = {pressed:false,value:0};
+  const right = {handedness:'right',gamepad:{buttons:[{},button]}};
+  const left = {handedness:'left'};
+  const hand = {handedness:'left',hand:{},gamepad:{buttons:[{},{pressed:true}]}};
+  session.visibilityState = 'visible';
+  session.inputSources = [left,right,hand];
+  const read = gripSteps(session);
+  const emit = (inputSource,down) => session.dispatchEvent(Object.assign(
+    new Event(down?'squeezestart':'squeezeend'),{inputSource}));
+  emit(hand,true);
+  emit({handedness:'none'},true);
+  assert.equal(read(),0);
+  emit(left,true); emit(left,false);
+  assert.equal(read(),-1);
+  button.value = .8;
+  assert.equal(read(),1);
+  emit(right,true);
+  assert.equal(read(),0);
+  button.value = 0;
+  assert.equal(read(),0);
+  emit(right,false);
+  emit(right,true);
+  assert.equal(read(),1);
+  button.pressed = true;
+  assert.equal(read(),0);
+  emit(right,false);
+  assert.equal(read(),0);
+  button.pressed = false;
+  assert.equal(read(),0);
+  session.visibilityState = 'hidden';
+  emit(left,true);
+  assert.equal(read(),0);
+  session.visibilityState = 'visible';
+  assert.equal(read(),0);
+  session.dispatchEvent(Object.assign(new Event('inputsourceschange'),{removed:[left]}));
+  emit(left,true);
+  assert.equal(read(),-1);
 });
 
 // Independent Astropy AltAz reference, atmosphere off, 120°E 32°N,
@@ -185,6 +305,91 @@ test('Seated and lying keep the tracked view and stereo baseline, changing only 
   }
 });
 
+test('VR zoom scales both focal lengths without changing lens centres or multiplying near disparity', () => {
+  const anchor = {x:1,y:1,z:0}, head = {x:1.2,y:1.1,z:.4};
+  const matrix = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+  for (const side of [-1,1]) {
+    const projectionMatrix = perspective(96*DEG,1.1);
+    projectionMatrix[8] = side*.09;
+    projectionMatrix[9] = .04;
+    const native = projectionMatrix.slice();
+    const position = {...head,x:head.x+side*.032};
+    const view = {projectionMatrix,transform:{inverse:{matrix},position}};
+    for (const zoom of [2,4.3,64]) {
+      const camera = cameraForEye(view,null,anchor,'lying',undefined,zoom,{matrix,position:head});
+      native.forEach((v,i)=>close(camera.projection[i],i === 0 || i === 5 ? v*zoom : v,1e-5));
+      assert.deepEqual(projectionMatrix,native);
+      close((camera.eye[0]-.2)*zoom,side*.032,1e-10);
+      close(camera.eye[1],.335,1e-10);
+      close(camera.eye[2],.4,1e-10);
+    }
+  }
+});
+
+function headMatrix([a,b,c,d,e,f,g,h,i]) {
+  return [a,d,g,0, b,e,h,0, c,f,i,0, 0,0,0,1];
+}
+
+test('Small head movements stay at normal screen speed across magnifications, including at the zenith', () => {
+  for (const fps of [36,72,90,120]) {
+    const aim = {};
+    const base = viewRotation(179.98*DEG,Math.PI/2);
+    const target = [-base[2],-base[5],-base[8]];
+    steadyZoomView(aim,headMatrix(base),4,0);
+    for (let frame=0; frame<fps*2; frame++) {
+      const t = 2*Math.PI*frame/fps;
+      const zoom = [2,4,16,64][Math.floor(2*frame/fps)];
+      const raw = multiply(viewRotation(.07*DEG*Math.sin(7*t),.12*DEG*Math.cos(2*t)),base);
+      const steady = steadyZoomView(aim,headMatrix(raw),zoom,1/fps) ?? raw;
+      const [x,y,z] = rotate(raw,...target);
+      const [sx,sy,sz] = rotate(steady,...target);
+      close(zoom*sx/sz,x/z,1e-6);
+      close(zoom*sy/sz,y/z,1e-6);
+    }
+  }
+});
+
+test('Telescope follows deliberate turns, releases immediately and re-aims after interrupted tracking', () => {
+  for (const fps of [36,72,90,120]) {
+    const aim = {};
+    function pan(yaw, zoom = 64, dt = 1/fps) {
+      const raw = viewRotation(yaw*DEG,0);
+      const view = steadyZoomView(aim,headMatrix(raw),zoom,dt) ?? raw;
+      return Math.atan2(view[6],view[8])/DEG;
+    }
+    for (let i=0; i<fps; i++) pan(5*i/fps);
+    const moved = pan(5);
+    assert.ok(moved>4.65 && moved<=5);
+    let settled;
+    for (let i=0; i<fps; i++) settled = pan(5);
+    assert.ok(settled>=moved && (settled-moved)*64<4);
+    close(pan(5.1,1),5.1,1e-5);
+    close(pan(5.12),5.12,1e-5);
+    close(pan(5.2,64,0),5.2,1e-5);
+    close(pan(5.1),5.2-.1/64,1e-5);
+  }
+});
+
+test('Stabilised eyes keep live roll and the head-local baseline during stick turns', () => {
+  const aim = {}, head = {x:.1,y:.4,z:.2};
+  steadyZoomView(aim,headMatrix(viewRotation(0,.6)),64,0);
+  const raw = multiply([0,1,0,-1,0,0,0,0,1],viewRotation(0,.6+.15*DEG));
+  const viewer = {matrix:headMatrix(raw),position:head};
+  const view = steadyZoomView(aim,viewer.matrix,64,1/72);
+  const turn = viewRotation(.3,0);
+  const [a,b,c,d,e,f,g,h,i] = raw;
+  const matrix = [a,b,c,0, d,e,f,0, g,h,i,0, 0,0,0,1];
+  const pair = [-.032,.032].map(offset=>{
+    const position = {x:head.x+a*offset,y:head.y+d*offset,z:head.z+g*offset};
+    const eye = {projectionMatrix:perspective(96*DEG,1),transform:{position,inverse:{matrix}}};
+    return cameraForEye(eye,null,head,'seated',turn,64,viewer,view);
+  });
+  const expected = multiply([0,1,0,-1,0,0,0,0,1],viewRotation(.3,.6+.15*DEG/64));
+  for (const eye of pair) eye.view.forEach((v,k)=>close(v,expected[k],1e-6));
+  const [x,y,z] = rotate(pair[0].view,...pair[1].eye.map((v,k)=>(v-pair[0].eye[k])*64));
+  close(x,.064,1e-7); close(y,0,1e-7); close(z,0,1e-7);
+});
+
 test('VR panel rays follow the opening pose even when lying down or rolling the head', () => {
   const poses = [
     [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,1.57,0,1],
@@ -268,6 +473,56 @@ test('Touch sticks cross midnight and click resumes wall time even while tilted'
   assert.equal(state.live,false);
   move([0,0,0,true],1,true);
   assert.equal(state.utc,now);
+});
+
+test('Holding the left trigger zooms continuously and isolates both time shortcuts until release', () => {
+  const obs = new Observation({latitude:32,longitude:120}), stick = {};
+  obs.setLocal(1320,'2026-07-14');
+  const preview = obs.utc;
+  const trigger = {value:.8}, click = {};
+  const axes = [0,0,.8,-.28];
+  const left = {handedness:'left',gamepad:{axes,buttons:[trigger,{},{},click]}};
+  const right = {handedness:'right',gamepad:{axes:[0,0,1,0]}};
+  const step = (dt = 1/72, panel = false) => adjustFromSticks([left,right],dt,obs,stick,panel);
+  close(step(),45*DEG/72/4,1e-9);
+  assert.equal(stick.zoom,4);
+  click.pressed = true;
+  axes[3] = -.64;
+  for (let i=0; i<72; i++) step();
+  close(stick.zoom,4*2**.75,1e-9);
+  axes[3] = .64;
+  for (let i=0; i<90; i++) step(1/90);
+  close(stick.zoom,4,1e-9);
+  axes[3] = 1;
+  step(2);
+  assert.equal(stick.zoom,2);
+  axes[3] = -1;
+  step(5);
+  assert.equal(stick.zoom,64);
+  trigger.value = 0;
+  step();
+  assert.equal(stick.zoom,1);
+  click.pressed = false;
+  step();
+  assert.equal(obs.utc,preview);
+  assert.equal(obs.live,false);
+  axes[2] = axes[3] = 0;
+  step();
+  axes[2] = -1;
+  step();
+  assert.ok(obs.utc < preview);
+  click.pressed = true;
+  step();
+  assert.equal(obs.live,true);
+  click.pressed = false;
+  trigger.pressed = true;
+  step();
+  assert.equal(stick.zoom,64);
+  assert.equal(obs.live,true);
+  assert.equal(step(1,true),0);
+  assert.equal(stick.zoom,1);
+  adjustFromSticks([{...left,hand:{}},right],1,obs,stick);
+  assert.equal(stick.zoom,1);
 });
 
 test('Local calendar follows the site, DST gaps, folds and fractional offsets', () => {
